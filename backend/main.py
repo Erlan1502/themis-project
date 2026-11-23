@@ -1300,10 +1300,16 @@ async def start_session(req: SessionStartRequest, request: Request):
             req.student_id = await resolve_student_context(request)
         except Exception:
             pass
-    await require_student_access(request, req.student_id)
+    caller = await require_student_access(request, req.student_id)
 
     resolved_topic = resolve_topic_id(req.topic_id)
     initial_prompt = rag_service.get_initial_prompt(resolved_topic)
+
+    # Студент не может «перезапустить» уже завершённый диалог (это стёрло бы результат урока):
+    # принудительный рестарт доступен только преподавателю/демо-режиму.
+    can_force_restart = (not settings.REQUIRE_AUTH) or bool(caller and caller.get("role") == "teacher")
+    if req.force_open and not can_force_restart:
+        req.force_open = False
 
     # Если принудительный рестарт не запрошен, проверяем наличие уже существующей активной сессии
     if not req.force_open:
@@ -1347,6 +1353,19 @@ async def start_session(req: SessionStartRequest, request: Request):
             telemetry_clean=True,
         )
         db_records[(req.student_id, req.course_id, resolved_topic)] = rec
+    else:
+        # Новый диалог — новая доказательная база: оценки прошлой сессии не смешиваются с новой
+        rec.extraction = None
+        rec.turns_count = 0
+        rec.total_tokens = 0
+        rec.paste_turns = []
+        rec.turn_scores = []
+        rec.ceiling_turns = []
+        rec.telemetry_clean = True
+        rec.ai_depth_score = None
+        rec.zone = "NO_SIGNAL"
+        rec.session_status = "INCOMPLETE_IGNORED"
+        db_records.recompute_topic_cohort(req.course_id, resolved_topic)
 
     db_sessions[session_id] = {
         "student_id": req.student_id,
@@ -1513,7 +1532,7 @@ async def dialog_turn(req: DialogTurnRequest, request: Request):
     # Минимум (Target = 3) достигнут впервые — предварительный аудит Слоя 3A/3B.
     # Дальнейшие ответы не пересчитываются по одному: финальный аудит выполняется при завершении
     # диалога студентом или по таймеру урока (finalize_session).
-    if turn_number == settings.TARGET_TURNS:
+    if turn_number == settings.TARGET_TURNS and settings.PRELIMINARY_AUDIT:
         record.session_status = "COMPLETED"
         session["audited_turns"] = turn_number
         valid_dialog_turns = [t for t in session["turns"] if not t.get("is_duplicate")]
@@ -1548,7 +1567,7 @@ async def dialog_turn(req: DialogTurnRequest, request: Request):
                 "has_report": record.extraction is not None,
             }
         })
-    elif turn_number > settings.TARGET_TURNS:
+    elif turn_number >= settings.TARGET_TURNS:
         confidence_str = f"MIN_REACHED (N = {turn_number}/{settings.TARGET_TURNS})"
     else:
         record.session_status = "INCOMPLETE_IGNORED"
@@ -1790,7 +1809,7 @@ async def dialog_turn_stream(req: DialogTurnRequest, request: Request, backgroun
 
             # 6. Минимум достигнут впервые: статус AUDITING и предварительный аудит в фоне.
             #    Ответы 4+ не пересчитываются по одному — финальный аудит при завершении (finalize_session).
-            if turn_number == settings.TARGET_TURNS:
+            if turn_number == settings.TARGET_TURNS and settings.PRELIMINARY_AUDIT:
                 session["audited_turns"] = turn_number
                 record.session_status = "AUDITING"
                 confidence_str = f"AUDITING (Шаг {turn_number}/{settings.TARGET_TURNS})"
@@ -1804,7 +1823,7 @@ async def dialog_turn_stream(req: DialogTurnRequest, request: Request, backgroun
                     dialog_turns=valid_dialog_turns,
                     session_id=req.session_id,
                 )
-            elif turn_number > settings.TARGET_TURNS:
+            elif turn_number >= settings.TARGET_TURNS:
                 confidence_str = f"MIN_REACHED (Шаг {turn_number}/{settings.TARGET_TURNS})"
                 sync_records_to_sqlite()
             else:

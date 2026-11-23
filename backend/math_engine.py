@@ -210,7 +210,10 @@ class ThemisMathEngine:
             socratic_initiative=bool(previous.socratic_initiative or fresh.socratic_initiative),
             pedagogical_justification=fresh.pedagogical_justification or previous.pedagogical_justification,
             turns_probabilities=[frozen[k] for k in sorted(frozen)],
-            source=fresh.source,
+            # Если хотя бы часть оценок получена не моделью — карточка помечается как DEMO
+            source=fresh.source if previous.source == fresh.source else "mock",
+            model=fresh.model or previous.model,
+            prompt_version=fresh.prompt_version or previous.prompt_version,
         )
 
     def compute_individual_depth(self, record: StudentAuditRecord) -> StudentAuditRecord:

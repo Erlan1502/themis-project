@@ -15,6 +15,7 @@ os.environ["GEMINI_API_KEY"] = ""
 os.environ["INITIATIVE_BONUS"] = "0.0"
 # Большинство тестов проверяют бизнес-логику без токенов; ролевой доступ — в test_access_control.py
 os.environ["REQUIRE_AUTH"] = "false"
+os.environ["PRELIMINARY_AUDIT"] = "true"
 
 
 def pytest_sessionfinish(session, exitstatus):

@@ -33,6 +33,17 @@ class Settings(BaseSettings):
     QWEN_DIALOG_MODEL: str = "Qwen/Qwen3.5-4B"
     QWEN_AUDIT_MODEL: str = "Qwen/Qwen3.5-27B"
 
+    # Локальная модель (llama.cpp на CPU/iGPU): таймауты и компактность промптов
+    LOCAL_DIALOG_TIMEOUT: int = 180
+    LOCAL_AUDIT_TIMEOUT: int = 600
+    TUTOR_GROUNDING_CHUNKS: int = 3
+    TUTOR_GROUNDING_CHARS: int = 1500       # ~400 токенов RAG-контекста темы в стабильном префиксе
+    TUTOR_MAX_TOKENS: int = 220
+    AUDIT_MAX_TOKENS: int = 700
+    # Предварительный аудит на 3-м ответе (для дашборда до завершения диалога).
+    # Для локальной модели на слабом железе выключите: он занимает единственный слот модели ~1 мин.
+    PRELIMINARY_AUDIT: bool = True
+
     # Telegram Bot & TMA settings (Шаг 6)
     TELEGRAM_BOT_TOKEN: str = "dev"
     TELEGRAM_BOT_USERNAME: str = "ThemisExamBot"

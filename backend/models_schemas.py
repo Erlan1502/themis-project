@@ -52,6 +52,8 @@ class AuditExtractionResult(BaseModel):
         default="llm",
         description="Происхождение извлечения: llm | mock | seed. mock/seed помечаются в карточке как DEMO."
     )
+    model: Optional[str] = Field(default=None, description="Модель, выполнившая оценку (воспроизводимость)")
+    prompt_version: Optional[str] = Field(default=None, description="Версия промпта/рубрики оценки")
 
 
 # =====================================================================
