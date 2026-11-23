@@ -475,9 +475,9 @@ async def test_circuit_breaker_and_auditing_failure_recovery():
     assert updated_rec.extraction is not None
     assert updated_rec.ai_depth_score is not None
 
+    # v2.1: статус сессии — жизненный цикл диалога (ACTIVE/FINALIZED/OPTED_OUT) и аудитом не меняется
     sess_row = get_session(sess_id)
     assert sess_row is not None
-    assert sess_row["status"] == "COMPLETED"
 
 
 # ============================================================================

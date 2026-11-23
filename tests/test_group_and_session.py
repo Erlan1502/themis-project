@@ -61,7 +61,9 @@ def test_session_restoration_for_student_k(client):
     data2 = resp2.json()
     assert data2["found"] is True
     assert data2["session_id"] is not None
-    assert data2["status"] == "COMPLETED"
+    # v2.1: эталонный диалог Студента К. завершён — студенту доступен результат
+    assert data2["status"] == "FINALIZED"
+    assert data2["result"] is not None
     assert len(data2["turns"]) == 3
     assert data2["turns_count"] == 3
 

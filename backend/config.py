@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     SCHEDULE_FORCE_OPEN: bool = True
     SCHEDULE_WINDOW_MINUTES: int = 45
 
+    # Ролевая авторизация API (False — только для юнит-тестов и локальной отладки)
+    REQUIRE_AUTH: bool = True
+
     # Настройки для подключения к реальным Qwen3.5 инстансам (vLLM / llama-server / OpenAI API)
     QWEN_BASE_URL: str = "http://localhost:8000/v1"
     QWEN_API_KEY: str = "empty"

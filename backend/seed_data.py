@@ -409,7 +409,7 @@ def seed_canonical_stud_k_dialog():
     try:
         from backend.database import save_session, save_turn
         sess_k_id = "sess_canonical_stud_k"
-        save_session(sess_k_id, "stud_aai_042", "prog_ai_2026", "week_09_deep_learning", "COMPLETED")
+        save_session(sess_k_id, "stud_aai_042", "prog_ai_2026", "week_09_deep_learning", "FINALIZED")
         save_turn(
             session_id=sess_k_id,
             turn_number=1,

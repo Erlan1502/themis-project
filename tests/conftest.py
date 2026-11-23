@@ -13,6 +13,8 @@ os.environ["LLM_MODE"] = "mock"
 os.environ["TELEGRAM_BOT_TOKEN"] = "dev"
 os.environ["GEMINI_API_KEY"] = ""
 os.environ["INITIATIVE_BONUS"] = "0.0"
+# Большинство тестов проверяют бизнес-логику без токенов; ролевой доступ — в test_access_control.py
+os.environ["REQUIRE_AUTH"] = "false"
 
 
 def pytest_sessionfinish(session, exitstatus):

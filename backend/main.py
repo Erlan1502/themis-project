@@ -11,15 +11,18 @@ import uuid
 import shutil
 import asyncio
 import json
+from datetime import datetime, timezone
+import time
 import logging
 import urllib.parse
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Query, UploadFile, File, Form, Request, BackgroundTasks
+from fastapi import FastAPI, HTTPException, Query, UploadFile, File, Form, Request, BackgroundTasks, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, FileResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.config import settings
+from backend.access import require_teacher, require_student_access, get_caller
 from backend.models_schemas import (
     SessionStartRequest,
     SessionStartResponse,
@@ -594,10 +597,7 @@ async def run_background_audit(
         engine.compute_individual_depth(rec)
         db_records.recompute_topic_cohort(rec.course_id, rec.topic_id)
 
-        if session_id:
-            update_session_status(session_id, "COMPLETED")
-            if session_id in db_sessions:
-                db_sessions[session_id]["active"] = True
+        # Статус сессии (жизненный цикл диалога) здесь не меняется: аудит лишь обновляет запись студента.
 
         sync_records_to_sqlite()
 
@@ -636,10 +636,6 @@ async def run_background_audit(
                 rec.session_status = "COMPLETED"
                 engine.compute_individual_depth(rec)
                 db_records.recompute_topic_cohort(rec.course_id, rec.topic_id)
-                if session_id:
-                    update_session_status(session_id, "COMPLETED")
-                    if session_id in db_sessions:
-                        db_sessions[session_id]["active"] = True
                 sync_records_to_sqlite()
                 display_name = getattr(rec, "student_name", None) or STUDENT_NAMES_MAP.get(rec.student_id, rec.student_id)
                 record_payload = {
@@ -667,12 +663,189 @@ async def run_background_audit(
             logger.error(f"Критическая ошибка в fallback фонового аудита: {fallback_err}", exc_info=True)
 
 
+# =====================================================================
+# ЖИЗНЕННЫЙ ЦИКЛ СЕССИИ (v2.1): серверный дедлайн урока и финализация
+# =====================================================================
+CLOSED_SESSION_STATUSES = ("FINALIZED", "OPTED_OUT")
+
+
+def _parse_db_timestamp(value: Any) -> Optional[float]:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)  # SQLite CURRENT_TIMESTAMP хранится в UTC
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def session_started_at(session_id: str, sess: Optional[Dict[str, Any]] = None) -> float:
+    """Момент старта сессии (epoch). Источник истины — sessions.created_at в SQLite."""
+    sess = sess if sess is not None else db_sessions.get(session_id)
+    if sess and sess.get("started_at"):
+        return float(sess["started_at"])
+    row = get_session(session_id)
+    started = _parse_db_timestamp(row.get("created_at")) if row else None
+    if started is None:
+        started = time.time()
+    if sess is not None:
+        sess["started_at"] = started
+    return started
+
+
+def session_time_remaining(session_id: str, sess: Optional[Dict[str, Any]] = None) -> int:
+    window = settings.SCHEDULE_WINDOW_MINUTES * 60
+    elapsed = time.time() - session_started_at(session_id, sess)
+    return max(0, int(window - elapsed))
+
+
+def session_is_closed(session_id: str, sess: Optional[Dict[str, Any]] = None) -> bool:
+    sess = sess if sess is not None else db_sessions.get(session_id)
+    if sess and sess.get("finalized"):
+        return True
+    row = get_session(session_id)
+    return bool(row and row.get("status") in CLOSED_SESSION_STATUSES)
+
+
+def _valid_turns(sess: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [t for t in sess.get("turns", []) if not t.get("is_duplicate")]
+
+
+async def finalize_session(session_id: str, reason: str = "student") -> Dict[str, Any]:
+    """
+    Закрывает диалог (кнопка «Завершить» или истечение таймера урока) и выполняет финальный аудит.
+    - >= 2 валидных ответов: аудит (если с последнего аудита были новые ответы), результат открывается студенту;
+    - < 2 ответов: диагностический сигнал не формируется, очная оценка не меняется.
+    Идемпотентна: повторный вызов для закрытой сессии ничего не пересчитывает.
+    """
+    sess = db_sessions.get(session_id)
+    if sess is None:
+        row = get_session(session_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="Session not found")
+        sess = {
+            "student_id": row["student_id"],
+            "course_id": row["course_id"],
+            "topic_id": row["topic_id"],
+            "turns": [
+                {
+                    "turn_number": t["turn_number"],
+                    "student": t["student_message"],
+                    "system": t["system_reply"],
+                    "typing_duration_ms": t["typing_duration_ms"],
+                    "is_duplicate": bool(t["is_duplicate"]),
+                    "similarity_score": t["similarity_score"],
+                }
+                for t in get_turns(session_id)
+            ],
+            "created_at": 0,
+            "active": True,
+            "finalized": row.get("status") in CLOSED_SESSION_STATUSES,
+        }
+        db_sessions[session_id] = sess
+
+    if sess.get("finalized"):
+        return {"status": "ALREADY_FINALIZED", "reason": sess.get("finalize_reason")}
+
+    sess["finalized"] = True
+    sess["finalize_reason"] = reason
+    sess["active"] = False
+    update_session_status(session_id, "FINALIZED")
+
+    student_id = sess["student_id"]
+    course_id = sess.get("course_id", CANONICAL_COURSE_ID)
+    topic_id = resolve_topic_id(sess.get("topic_id", CANONICAL_TOPIC_ID))
+    rec = db_records.get_record(student_id, course_id, topic_id)
+    valid = _valid_turns(sess)
+
+    if rec is None:
+        return {"status": "FINALIZED", "audit": False}
+
+    rec.turns_count = len(valid)
+    if len(valid) < 2:
+        rec.session_status = "INCOMPLETE_IGNORED"
+        rec.ai_depth_score = None
+        rec.zone = "NO_SIGNAL"
+        db_records.recompute_topic_cohort(course_id, topic_id)
+        sync_records_to_sqlite()
+        await audit_broadcaster.broadcast({"type": "cohort_updated", "course_id": course_id,
+                                           "topic_id": topic_id, "student_id": student_id})
+        return {"status": "FINALIZED", "audit": False}
+
+    needs_audit = rec.extraction is None or sess.get("audited_turns", 0) < len(valid)
+    if needs_audit:
+        rec.session_status = "AUDITING"
+        sync_records_to_sqlite()
+        sess["audited_turns"] = len(valid)
+        await run_background_audit(student_id=student_id, topic_id=topic_id,
+                                   dialog_turns=valid, session_id=session_id)
+    else:
+        rec.session_status = "COMPLETED"
+        db_records.recompute_topic_cohort(course_id, topic_id)
+        sync_records_to_sqlite()
+    await audit_broadcaster.broadcast({"type": "session_finalized", "session_id": session_id,
+                                       "student_id": student_id, "reason": reason})
+    return {"status": "FINALIZED", "audit": needs_audit}
+
+
+async def ensure_session_open(session_id: str, sess: Dict[str, Any], background_tasks=None) -> None:
+    """409, если диалог закрыт; при истёкшем таймере закрывает его (с финальным аудитом)."""
+    if session_is_closed(session_id, sess):
+        raise HTTPException(status_code=409, detail="Диалог завершён. Новые ответы не принимаются.")
+    if session_time_remaining(session_id, sess) <= 0:
+        asyncio.create_task(finalize_session(session_id, reason="timer"))
+        raise HTTPException(status_code=409, detail="Время урока истекло. Диалог завершён.")
+
+
+async def finalize_expired_sessions_loop(interval_seconds: float = 30.0):
+    """Фоновая финализация сессий, чьё окно урока истекло, даже если вкладка студента закрыта."""
+    while True:
+        try:
+            await asyncio.sleep(interval_seconds)
+            for sid, sess in list(db_sessions.items()):
+                if sess.get("finalized") or not sess.get("turns"):
+                    continue
+                if session_time_remaining(sid, sess) <= 0:
+                    await finalize_session(sid, reason="timer")
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.warning(f"Ошибка фоновой финализации сессий: {e}")
+
+
+def student_result_payload(rec: Optional[StudentAuditRecord]) -> Optional[Dict[str, Any]]:
+    """Результат для студента (показывается только после завершения диалога или по таймеру)."""
+    if rec is None or rec.session_status != "COMPLETED" or rec.ai_depth_score is None:
+        return None
+    p1, p2, p3 = rec.agg_probabilities
+    if p3 >= 0.5:
+        level, label = 3, "Границы и синтез"
+    elif p2 + p3 >= 0.5:
+        level, label = 2, "Механизмы и связи"
+    else:
+        level, label = 1, "Факты и определения"
+    concepts = list(rec.extraction.mastered_concepts) if rec.extraction else []
+    return {
+        "ai_depth_score": rec.ai_depth_score,
+        "solo_level": level,
+        "solo_label": label,
+        "concepts": concepts[:8],
+        "turns_count": rec.turns_count,
+        "in_class_grade": rec.in_class_grade,
+        "notice": "Диагностический результат. Он не снижает вашу очную оценку и не идёт в ведомость автоматически.",
+    }
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Инициализация при старте с подтягиванием персистентного состояния из SQLite
     reset_database(load_from_db_if_exists=True)
     # Фоновый прогрев модели BAAI/bge-m3 и векторного хранилища в ThreadPool
     asyncio.create_task(asyncio.to_thread(vector_store.warmup))
+    # Серверный таймер урока: закрытие просроченных диалогов
+    finalize_task = asyncio.create_task(finalize_expired_sessions_loop())
 
     # Запуск фонового Telegram Long Polling при наличии реального токена
     telegram_polling_task = None
@@ -685,6 +858,7 @@ async def lifespan(app: FastAPI):
     finally:
         # Корректная остановка при завершении приложения
         telegram_bot.stop_polling()
+        finalize_task.cancel()
         if telegram_polling_task:
             telegram_polling_task.cancel()
             try:
@@ -757,7 +931,7 @@ async def get_course_ingestion_job_status(job_id: str):
     }
 
 
-@app.post("/api/v1/courses/{course_id}/ingest", status_code=202)
+@app.post("/api/v1/courses/{course_id}/ingest", status_code=202, dependencies=[Depends(require_teacher)])
 async def ingest_course_materials(
     course_id: str,
     background_tasks: BackgroundTasks,
@@ -814,7 +988,7 @@ async def ingest_course_materials(
     )
 
 
-@app.post("/api/v1/course/upload")
+@app.post("/api/v1/course/upload", dependencies=[Depends(require_teacher)])
 async def upload_course_lecture(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
@@ -950,7 +1124,7 @@ async def upload_course_lecture(
     }
 
 
-@app.get("/api/v1/students")
+@app.get("/api/v1/students", dependencies=[Depends(require_teacher)])
 async def get_students_list(
     group_id: Optional[str] = Query(None),
     course_id: Optional[str] = Query(None),
@@ -1008,6 +1182,7 @@ async def get_active_session(
     """
     if student_id == "me":
         student_id = await resolve_student_context(request)
+    await require_student_access(request, student_id)
     resolved_topic = resolve_topic_id(topic_id)
     target_session_id = None
 
@@ -1047,6 +1222,7 @@ async def get_active_session(
                     ],
                     "created_at": 0,
                     "active": row["status"] == "ACTIVE",
+                    "finalized": row["status"] in CLOSED_SESSION_STATUSES,
                 }
 
     initial_prompt = rag_service.get_initial_prompt(resolved_topic)
@@ -1078,11 +1254,18 @@ async def get_active_session(
         }
     non_dup_turns = [t for t in sess["turns"] if not t.get("is_duplicate")]
     turns_count = len(non_dup_turns)
-    rec = db_records.get(student_id)
+    rec = db_records.get_record(student_id, course_id, resolved_topic)
+    finalized = session_is_closed(target_session_id, sess)
+    remaining = 0 if finalized else session_time_remaining(target_session_id, sess)
+    if not finalized and remaining <= 0 and sess.get("turns"):
+        asyncio.create_task(finalize_session(target_session_id, reason="timer"))
+        finalized = True
     if rec and rec.session_status == "AUDITING":
         status = "AUDITING"
+    elif finalized:
+        status = "FINALIZED"
     elif turns_count >= settings.TARGET_TURNS:
-        status = "COMPLETED"
+        status = "MIN_REACHED"
     else:
         status = "ACTIVE"
 
@@ -1094,6 +1277,12 @@ async def get_active_session(
         "initial_prompt": initial_prompt,
         "turns": sess["turns"],
         "turns_count": turns_count,
+        "min_turns": settings.TARGET_TURNS,
+        "time_remaining_seconds": remaining,
+        "finalized": finalized,
+        "finalize_reason": sess.get("finalize_reason"),
+        # Результат открывается студенту только после завершения диалога или истечения таймера
+        "result": student_result_payload(rec) if finalized else None,
     }
 
 
@@ -1111,6 +1300,7 @@ async def start_session(req: SessionStartRequest, request: Request):
             req.student_id = await resolve_student_context(request)
         except Exception:
             pass
+    await require_student_access(request, req.student_id)
 
     resolved_topic = resolve_topic_id(req.topic_id)
     initial_prompt = rag_service.get_initial_prompt(resolved_topic)
@@ -1120,11 +1310,12 @@ async def start_session(req: SessionStartRequest, request: Request):
         for s_id, s_data in db_sessions.items():
             if s_data.get("student_id") == req.student_id:
                 s_topic = resolve_topic_id(s_data.get("topic_id"))
-                if s_topic == resolved_topic and s_data.get("active", True):
+                is_closed = session_is_closed(s_id, s_data)
+                if s_topic == resolved_topic and (s_data.get("active", True) or is_closed):
                     return SessionStartResponse(
                         session_id=s_id,
-                        status="ACTIVE",
-                        time_remaining_seconds=settings.SCHEDULE_WINDOW_MINUTES * 60,
+                        status="FINALIZED" if is_closed else "ACTIVE",
+                        time_remaining_seconds=0 if is_closed else session_time_remaining(s_id, s_data),
                         policy_notice=(
                             "Добровольная сессия Themis Project. Результат не снижает очную оценку "
                             "и служит только для раскрытия ваших знаний."
@@ -1163,7 +1354,9 @@ async def start_session(req: SessionStartRequest, request: Request):
         "topic_id": req.topic_id,
         "turns": [],
         "created_at": 0,
+        "started_at": time.time(),
         "active": True,
+        "finalized": False,
     }
 
     # Персистентное сохранение в SQLite
@@ -1182,7 +1375,7 @@ async def start_session(req: SessionStartRequest, request: Request):
 
 
 @app.post("/api/v1/dialog/turn", response_model=DialogTurnResponse)
-async def dialog_turn(req: DialogTurnRequest):
+async def dialog_turn(req: DialogTurnRequest, request: Request):
     """
     Эндпоинт 2: Шаг сократического диалога с защитой от накрутки дубликатами (Anti-Spam).
     Принимает ответ студента, вычисляет семантическое сходство с ранее отправленными сообщениями.
@@ -1218,6 +1411,7 @@ async def dialog_turn(req: DialogTurnRequest):
         raise HTTPException(status_code=404, detail="Session not found")
 
     student_id = session["student_id"]
+    await require_student_access(request, student_id)
     course_id = session.get("course_id", CANONICAL_COURSE_ID)
     topic_id = session.get("topic_id", CANONICAL_TOPIC_ID)
     record = db_records.get_record(student_id, course_id, topic_id)
@@ -1225,6 +1419,9 @@ async def dialog_turn(req: DialogTurnRequest):
         record = db_records.get(student_id)
     if not record:
         raise HTTPException(status_code=404, detail="Student record not found")
+
+    # Сессия закрыта (завершена студентом, отказ, истёк таймер урока) — новые ответы не принимаются
+    await ensure_session_open(req.session_id, session, background_tasks=None)
 
     # Предыдущие не-дублирующие сообщения студента
     previous_msgs = [t["student"] for t in session["turns"] if not t.get("is_duplicate")]
@@ -1313,10 +1510,12 @@ async def dialog_turn(req: DialogTurnRequest):
         paste_detected=req.paste_detected,
     )
 
-    # При достижении целевого числа реплик (Target = 3) запускаем Слой 3A и 3B
-    if turn_number >= settings.TARGET_TURNS:
+    # Минимум (Target = 3) достигнут впервые — предварительный аудит Слоя 3A/3B.
+    # Дальнейшие ответы не пересчитываются по одному: финальный аудит выполняется при завершении
+    # диалога студентом или по таймеру урока (finalize_session).
+    if turn_number == settings.TARGET_TURNS:
         record.session_status = "COMPLETED"
-        update_session_status(req.session_id, "COMPLETED")
+        session["audited_turns"] = turn_number
         valid_dialog_turns = [t for t in session["turns"] if not t.get("is_duplicate")]
         # Слой 3A: Извлечение доказательств аудита
         extraction = await llm_service.extract_audit_evidence(
@@ -1349,6 +1548,8 @@ async def dialog_turn(req: DialogTurnRequest):
                 "has_report": record.extraction is not None,
             }
         })
+    elif turn_number > settings.TARGET_TURNS:
+        confidence_str = f"MIN_REACHED (N = {turn_number}/{settings.TARGET_TURNS})"
     else:
         record.session_status = "INCOMPLETE_IGNORED"
         confidence_str = f"LOW (N = {turn_number}/{settings.TARGET_TURNS})"
@@ -1440,6 +1641,7 @@ async def dialog_turn_stream(req: DialogTurnRequest, request: Request, backgroun
         raise HTTPException(status_code=404, detail="Session not found")
 
     student_id = session["student_id"]
+    await require_student_access(request, student_id)
     course_id = session.get("course_id", CANONICAL_COURSE_ID)
     topic_id = session.get("topic_id", CANONICAL_TOPIC_ID)
     record = db_records.get_record(student_id, course_id, topic_id)
@@ -1447,6 +1649,9 @@ async def dialog_turn_stream(req: DialogTurnRequest, request: Request, backgroun
         record = db_records.get(student_id)
     if not record:
         raise HTTPException(status_code=404, detail="Student record not found")
+
+    # Сессия закрыта (завершена студентом, отказ, истёк таймер урока) — новые ответы не принимаются
+    await ensure_session_open(req.session_id, session, background_tasks=None)
 
     async def event_generator():
         try:
@@ -1583,8 +1788,10 @@ async def dialog_turn_stream(req: DialogTurnRequest, request: Request, backgroun
                 paste_detected=req.paste_detected,
             )
 
-            # 6. Обработка 3-го шага: статус AUDITING и вынос аудита в фоновую задачу
-            if turn_number >= settings.TARGET_TURNS:
+            # 6. Минимум достигнут впервые: статус AUDITING и предварительный аудит в фоне.
+            #    Ответы 4+ не пересчитываются по одному — финальный аудит при завершении (finalize_session).
+            if turn_number == settings.TARGET_TURNS:
+                session["audited_turns"] = turn_number
                 record.session_status = "AUDITING"
                 confidence_str = f"AUDITING (Шаг {turn_number}/{settings.TARGET_TURNS})"
                 sync_records_to_sqlite()
@@ -1597,6 +1804,9 @@ async def dialog_turn_stream(req: DialogTurnRequest, request: Request, backgroun
                     dialog_turns=valid_dialog_turns,
                     session_id=req.session_id,
                 )
+            elif turn_number > settings.TARGET_TURNS:
+                confidence_str = f"MIN_REACHED (Шаг {turn_number}/{settings.TARGET_TURNS})"
+                sync_records_to_sqlite()
             else:
                 record.session_status = "INCOMPLETE_IGNORED"
                 confidence_str = f"LOW (Шаг {turn_number}/{settings.TARGET_TURNS})"
@@ -1693,7 +1903,7 @@ async def audit_events_stream(request: Request):
     )
 
 
-@app.post("/api/v1/sync/in-class-grades", response_model=GradeSyncResponse)
+@app.post("/api/v1/sync/in-class-grades", response_model=GradeSyncResponse, dependencies=[Depends(require_teacher)])
 async def sync_in_class_grades(req: GradeSyncRequest):
     """
     Эндпоинт 3: Синхронизация очных оценок преподавателя.
@@ -1731,7 +1941,7 @@ async def sync_in_class_grades(req: GradeSyncRequest):
     )
 
 
-@app.get("/api/v1/audit/dashboard", response_model=DashboardResponse)
+@app.get("/api/v1/audit/dashboard", response_model=DashboardResponse, dependencies=[Depends(require_teacher)])
 async def get_audit_dashboard(
     topic_id: str = Query("week_09_deep_learning"),
     course_id: str = Query("prog_ai_2026"),
@@ -1800,7 +2010,7 @@ async def get_audit_dashboard(
     )
 
 
-@app.get("/api/v1/audit/report/{student_id}", response_model=AIReportResponse)
+@app.get("/api/v1/audit/report/{student_id}", response_model=AIReportResponse, dependencies=[Depends(require_teacher)])
 async def get_student_report(
     student_id: str,
     topic_id: str = Query("week_09_deep_learning"),
@@ -1942,7 +2152,7 @@ async def get_student_report(
     )
 
 
-@app.post("/api/v1/audit/decision", response_model=TeacherDecisionResponse)
+@app.post("/api/v1/audit/decision", response_model=TeacherDecisionResponse, dependencies=[Depends(require_teacher)])
 async def submit_teacher_decision(req: TeacherDecisionRequest):
     """
     Фиксация решения преподавателя по результатам психометрического аудита (Human-in-the-Loop).
@@ -2119,7 +2329,7 @@ async def system_health():
     )
 
 
-@app.post("/api/v1/student/{student_id}/reset")
+@app.post("/api/v1/student/{student_id}/reset", dependencies=[Depends(require_teacher)])
 async def reset_single_student(
     student_id: str,
     course_id: Optional[str] = Query(None),
@@ -2199,7 +2409,7 @@ async def reset_single_student(
     }
 
 
-@app.post("/api/v1/student/{student_id}/restore_canonical")
+@app.post("/api/v1/student/{student_id}/restore_canonical", dependencies=[Depends(require_teacher)])
 async def restore_canonical_student(student_id: str):
     """
     Восстановление канонического эталонного состояния студента (для быстрой демонстрации Студента К. 93.5).
@@ -2241,7 +2451,10 @@ async def restore_canonical_student(student_id: str):
                 },
             ],
             "created_at": 0,
-            "active": True,
+            "active": False,
+            "finalized": True,
+            "finalize_reason": "student",
+            "audited_turns": 3,
         }
     else:
         canonical_list = get_canonical_seed_records()
@@ -2274,7 +2487,7 @@ async def restore_canonical_student(student_id: str):
     }
 
 
-@app.post("/api/v1/demo/reset")
+@app.post("/api/v1/demo/reset", dependencies=[Depends(require_teacher)])
 async def demo_reset():
     """
     Эндпоинт 6: Сброс базы данных до исходного канонического состояния (Use Case).
@@ -2384,6 +2597,46 @@ async def tma_webhook(update: Dict[str, Any]):
     return {"ok": True, "result": result}
 
 
+@app.post("/api/v1/session/finish")
+async def finish_session(request: Request, payload: Optional[Dict[str, Any]] = None):
+    """
+    Студент завершает диалог после обязательного минимума ответов и получает результат.
+    Финальный аудит учитывает все ответы (оценки ранее оценённых реплик заморожены).
+    """
+    data = payload or {}
+    session_id = data.get("session_id")
+    if not session_id:
+        raise HTTPException(status_code=400, detail="Не передан session_id.")
+    sess = db_sessions.get(session_id)
+    row = None if sess else get_session(session_id)
+    if not sess and not row:
+        raise HTTPException(status_code=404, detail="Session not found")
+    student_id = sess["student_id"] if sess else row["student_id"]
+    await require_student_access(request, student_id)
+
+    if sess is not None and not session_is_closed(session_id, sess):
+        valid_count = len(_valid_turns(sess))
+        if valid_count < settings.TARGET_TURNS and session_time_remaining(session_id, sess) > 0:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Для результата нужно минимум {settings.TARGET_TURNS} ответа (сейчас {valid_count}). "
+                    "Если хотите выйти без результата, используйте «Отказаться»."
+                ),
+            )
+
+    outcome = await finalize_session(session_id, reason="student")
+    s = db_sessions.get(session_id, {})
+    rec = db_records.get_record(student_id, s.get("course_id", CANONICAL_COURSE_ID),
+                                resolve_topic_id(s.get("topic_id", CANONICAL_TOPIC_ID)))
+    return {
+        "session_id": session_id,
+        "status": "FINALIZED",
+        "audit_performed": bool(outcome.get("audit")),
+        "result": student_result_payload(rec),
+    }
+
+
 @app.post("/api/v1/session/opt-out")
 async def session_opt_out(request: Request, payload: Optional[Dict[str, Any]] = None):
     """
@@ -2396,10 +2649,15 @@ async def session_opt_out(request: Request, payload: Optional[Dict[str, Any]] = 
     session_id = data.get("session_id")
 
     if not student_id:
-        try:
-            student_id = await resolve_student_context(request)
-        except Exception:
-            student_id = "stud_aai_042"
+        caller = await get_caller(request)
+        if caller and caller.get("student_id"):
+            student_id = caller["student_id"]
+        else:
+            try:
+                student_id = await resolve_student_context(request)
+            except Exception:
+                raise HTTPException(status_code=400, detail="Не удалось определить студента для выхода из сессии.")
+    await require_student_access(request, student_id)
 
     # Удаляем активные сессии
     sessions_to_close = []
@@ -2561,12 +2819,13 @@ async def auth_logout(request: Request, payload: Optional[Dict[str, Any]] = None
 
 
 @app.get("/api/v1/auth/telegram-qr", response_model=TelegramQrResponse)
-async def auth_telegram_qr(student_id: str = Query(...)):
+async def auth_telegram_qr(request: Request, student_id: str = Query(...)):
     """
     Генерация одноразового Deep Link и токена привязки Telegram-аккаунта (TTL 15 минут).
     Возвращает: token ('bind_<12-hex>'), deep_link (https://t.me/{bot}?start=bind_{token}), expires_in (900).
     """
     clean_sid = student_id.strip()
+    await require_student_access(request, clean_sid)
     ident = get_student_identity(clean_sid)
     if not ident and clean_sid not in STUDENT_NAMES_MAP:
         raise HTTPException(status_code=404, detail=f"Студент {clean_sid} не найден")
