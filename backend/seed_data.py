@@ -325,7 +325,8 @@ def get_canonical_seed_records() -> List[StudentAuditRecord]:
         )
         engine.compute_individual_depth(rec)
         # Синтетическая очная оценка подбирается так, чтобы задокументированная дельта когорты
-        # (raw_d) сохранялась при любой версии формулы S_depth: медиана = 2.5, MAD = 3.8.
+        # (raw_d) сохранялась точно при любой версии формулы S_depth и любом глоссарии:
+        # медиана = 2.5, MAD = 3.8 (поэтому оценка — с одним знаком после запятой).
         if rec.ai_depth_score is not None:
             rec.in_class_grade = round(rec.ai_depth_score - raw_d, 1)
             rec.g_prof_original = rec.in_class_grade

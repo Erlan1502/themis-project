@@ -815,6 +815,15 @@ async def finalize_expired_sessions_loop(interval_seconds: float = 30.0):
             logger.warning(f"Ошибка фоновой финализации сессий: {e}")
 
 
+def student_profile_payload(student_id: str, course_id: str, topic_id: str) -> Dict[str, Any]:
+    """Профиль студента для собственного экрана (без данных одногруппников)."""
+    rec = db_records.get_record(student_id, course_id, resolve_topic_id(topic_id))
+    identity = get_student_identity(student_id)
+    name = (rec.student_name if rec and rec.student_name else None) or (identity.get("display_name") if identity else None)         or STUDENT_NAMES_MAP.get(student_id, student_id)
+    grade = rec.in_class_grade if rec and rec.in_class_grade is not None else (identity.get("default_grade") if identity else None)
+    return {"display_name": name, "in_class_grade": grade}
+
+
 def student_result_payload(rec: Optional[StudentAuditRecord]) -> Optional[Dict[str, Any]]:
     """Результат для студента (показывается только после завершения диалога или по таймеру)."""
     if rec is None or rec.session_status != "COMPLETED" or rec.ai_depth_score is None:
@@ -1228,6 +1237,7 @@ async def get_active_session(
     initial_prompt = rag_service.get_initial_prompt(resolved_topic)
 
     # Строгая проверка: если сессия не найдена или принадлежит другой теме/курсу — НИКОГДА не возвращать чужую сессию!
+    profile = student_profile_payload(student_id, course_id, resolved_topic)
     if not target_session_id or target_session_id not in db_sessions:
         return {
             "found": False,
@@ -1237,6 +1247,11 @@ async def get_active_session(
             "turns": [],
             "turns_count": 0,
             "initial_prompt": initial_prompt,
+            "min_turns": settings.TARGET_TURNS,
+            "time_remaining_seconds": settings.SCHEDULE_WINDOW_MINUTES * 60,
+            "finalized": False,
+            "result": None,
+            **profile,
         }
 
     sess = db_sessions[target_session_id]
@@ -1251,6 +1266,11 @@ async def get_active_session(
             "turns": [],
             "turns_count": 0,
             "initial_prompt": initial_prompt,
+            "min_turns": settings.TARGET_TURNS,
+            "time_remaining_seconds": settings.SCHEDULE_WINDOW_MINUTES * 60,
+            "finalized": False,
+            "result": None,
+            **profile,
         }
     non_dup_turns = [t for t in sess["turns"] if not t.get("is_duplicate")]
     turns_count = len(non_dup_turns)
@@ -1283,6 +1303,7 @@ async def get_active_session(
         "finalize_reason": sess.get("finalize_reason"),
         # Результат открывается студенту только после завершения диалога или истечения таймера
         "result": student_result_payload(rec) if finalized else None,
+        **profile,
     }
 
 
@@ -1881,6 +1902,12 @@ async def audit_events_stream(request: Request):
     - 'ping': периодический heartbeat каждые 15 секунд для поддержания активности соединения.
     Безопасно отписывает очередь клиента при разрыве соединения.
     """
+    # Преподаватель получает все события; студент — только события о себе (без чужих реплик и баллов)
+    caller = await get_caller(request)
+    if settings.REQUIRE_AUTH and caller is None:
+        raise HTTPException(status_code=401, detail="Требуется вход.")
+    own_student_id = caller.get("student_id") if caller and caller.get("role") != "teacher" else None
+
     q = audit_broadcaster.subscribe()
 
     async def event_generator():
@@ -1897,6 +1924,8 @@ async def audit_events_stream(request: Request):
 
                 try:
                     event = await asyncio.wait_for(q.get(), timeout=15.0)
+                    if own_student_id is not None and event.get("student_id") != own_student_id:
+                        continue
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
                 except asyncio.TimeoutError:
                     try:
@@ -2543,7 +2572,14 @@ async def get_tma_current_user(request: Request):
     Авторизует по initData (Authorization: tma ... или X-Telegram-Init-Data).
     Возвращает student_id, display_name, group_id, in_class_grade, session_status, ai_depth_score, rectified_delta.
     """
-    student_id = await resolve_student_context(request)
+    caller = await get_caller(request)
+    if caller and caller.get("student_id"):
+        student_id = caller["student_id"]
+    elif settings.REQUIRE_AUTH:
+        # Без подписи Telegram и без веб-входа не раскрываем чужой профиль (раньше — Студент К. по умолчанию)
+        raise HTTPException(status_code=401, detail="Откройте приложение из Telegram или войдите на сайте.")
+    else:
+        student_id = await resolve_student_context(request)
     identity = get_student_identity(student_id)
     rec = db_records.get(student_id)
     audit = None if rec else get_student_audit(student_id)
