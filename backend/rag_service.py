@@ -277,8 +277,16 @@ SYLLABUS_WEEKS: List[Dict[str, Any]] = [
             "Подумай: почему обычное увеличение объема данных не всегда спасает от ко-адаптации признаков?"
         ),
         "glossary": [
-            "pytorch", "tensors", "mlp", "activation functions", "relu", "backpropagation", 
+            "pytorch", "tensors", "mlp", "activation functions", "relu", "backpropagation",
             "dropout", "co-adaptation", "model capacity", "underfitting", "overfitting", "inverted dropout"
+        ],
+        # Якорь сократического диалога: 4–6 целевых понятий ключевого вопроса урока (см. llm_service)
+        "key_concepts": [
+            "ко-адаптация нейронов (co-adaptation)",
+            "переобучение (overfitting)",
+            "Dropout: случайное отключение нейронов с вероятностью p",
+            "регуляризация",
+            "ёмкость сети и недообучение при слишком большом p",
         ],
         "chunks": [
             {
@@ -332,6 +340,13 @@ SYLLABUS_WEEKS: List[Dict[str, Any]] = [
         ],
     },
 ]
+
+# Идентификаторы из кода лекций, попадающие в автоглоссарий, но не являющиеся понятиями урока
+_CODE_TERMS = {
+    "array", "astype", "backward", "forward", "batch", "batch_size", "dtype", "shape", "reshape", "fit", "predict",
+    "compile", "epochs", "epoch", "dense", "sequential", "import", "print", "model", "layer", "layers",
+    "history", "summary", "range", "list", "append", "values", "head", "info", "describe",
+}
 
 # Быстрый индекс тем по topic_id
 WEEKS_BY_ID: Dict[str, Dict[str, Any]] = {w["topic_id"]: w for w in SYLLABUS_WEEKS}
@@ -448,6 +463,62 @@ class RAGService:
         if data:
             return data.get("glossary", [])
         return []
+
+    def get_key_question(self, topic_id: str, course_id: Optional[str] = None) -> str:
+        """
+        Ключевой вопрос урока — вопросительная часть initial_prompt без приветствия
+        («Привет! ... Подумай: почему ...?» -> «Почему ...?»).
+        """
+        prompt = self.get_initial_prompt(topic_id, course_id=course_id)
+        sentences = re.split(r"(?<=[.!?])\s+", prompt.strip())
+        questions = [s for s in sentences if s.endswith("?")]
+        text = " ".join(questions) if questions else prompt
+        text = re.sub(r"^(Подумай|Объясни|Как ты думаешь|Скажи)\s*[:,]\s*", "", text.strip(), flags=re.IGNORECASE)
+        return text[:1].upper() + text[1:] if text else prompt
+
+    def get_key_concepts(self, topic_id: str, course_id: Optional[str] = None, limit: int = 6) -> List[str]:
+        """
+        4–6 целевых понятий урока для якоря тьютора.
+        1) Явный список key_concepts темы (неделя из БД перекрывает силлабус, поэтому смотрим и в силлабус).
+        2) Иначе — глоссарий без «мусора» из кода лекции (astype, array, batch_size, ...).
+        """
+        data = self.get_topic_data(topic_id, course_id=course_id) or {}
+        explicit = data.get("key_concepts") or (WEEKS_BY_ID.get(resolve_topic_id(topic_id)) or {}).get("key_concepts")
+        if explicit:
+            return list(explicit)[:limit]
+        concepts: List[str] = []
+        seen_stems = set()
+        for term in data.get("glossary", []):
+            t = str(term).strip()
+            low = t.lower()
+            if len(low) < 4 or low in _CODE_TERMS or re.search(r"[_().=/\\]|^\d", low):
+                continue
+            stem = re.sub(r"(s|es|ions?)$", "", low)  # activation / activations — одно понятие
+            if stem in seen_stems:
+                continue
+            seen_stems.add(stem)
+            concepts.append(t)
+            if len(concepts) >= limit:
+                break
+        return concepts
+
+    def get_anchor_notes(self, topic_id: str, query: str, top_k: int = 1) -> List[Dict[str, Any]]:
+        """
+        Курируемые фрагменты силлабуса (не слайды), ближайшие к ключевому вопросу.
+        Слайды загруженной лекции могут вообще не содержать теории ключевого вопроса
+        (в лекции 9 Dropout есть только строкой кода), а силлабус описывает её явно.
+        """
+        week = WEEKS_BY_ID.get(resolve_topic_id(topic_id)) or {}
+        chunks = week.get("chunks", [])
+        if not chunks:
+            return []
+        query_words = set(re.findall(r"\w+", query.lower()))
+        scored = []
+        for chunk in chunks:
+            words = set(re.findall(r"\w+", (chunk["title"] + " " + chunk["content"]).lower()))
+            scored.append((len(query_words & words) / math.sqrt(max(1, len(words))), chunk))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [c for s, c in scored[:top_k] if s > 0]
 
     def register_dynamic_week(
         self,

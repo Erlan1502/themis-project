@@ -80,3 +80,4 @@ themis-project/
 1. Запустите `..\local_llm\start_qwen.cmd` (llama.cpp, Vulkan на встроенной GPU, порт 8081).
 2. В `.env`: `LLM_MODE=local_qwen`, `QWEN_BASE_URL=http://127.0.0.1:8081/v1`, `QWEN_DIALOG_MODEL=qwen3.5-4b`, `QWEN_AUDIT_MODEL=qwen3.5-4b`, `PRELIMINARY_AUDIT=false`.
 3. Ориентир на Ryzen 5 3500U: ответ тьютора ~25–40 с (стриминг), финальный аудит ~1–1.5 мин. Одновременно комфортно обслуживается один студент.
+4. Промпт тьютора держит ключевой вопрос урока: якорь (ключевой вопрос + `key_concepts` темы), стадии «механизм → цена → граница → контрпример», `TUTOR_TEMPERATURE=0.4`. Замер на живой модели: `python scripts/eval_tutor_prompt.py --label <имя> --retry` (с копией базы в `THEMIS_DB_FILE`); отчёт до/после — `docs/eval/tutor_prompt_report_2026-11-23.md`.

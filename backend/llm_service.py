@@ -14,6 +14,15 @@ v2.1:
 - Аудит SOLO: явная рубрика уровней, компактный JSON, проверка числа оценённых ответов, повтор при сбое.
   Цитаты — дословные реплики студента (детерминированно, без генерации моделью).
 - Тихая подмена результата при сбое убрана: fallback помечается source="mock" и виден в карточке как DEMO.
+
+v2.2 (удержание темы, подобрано замером на Qwen3.5-4B — scripts/eval_tutor_prompt.py, docs/eval/):
+- Якорь занятия в системном промпте: ключевой вопрос урока + 4–6 целевых понятий, правило «не открывать
+  соседние темы, мягко возвращать», образцовый ход. Конспект темы ищется по ключевому вопросу.
+- Подсказки стадий удерживают одно явление: механизм → цена → граница параметра → контрпример.
+- Всё переменное (напоминание темы, стадия, фрагмент лекции по ответу студента) — только в последнем
+  сообщении: системный префикс стабилен для темы, KV-кэш llama.cpp переиспользуется.
+- Дешёвая проверка реплики: без «?» или длиннее 4 предложений — одна перегенерация (нестриминговый путь);
+  в стриме — дописывается короткий уточняющий вопрос.
 """
 
 from typing import List, Dict, Any, Optional, AsyncIterator, Tuple
@@ -36,13 +45,28 @@ logger = logging.getLogger("themis.llm")
 
 AUDIT_PROMPT_VERSION = "solo-rubric-v2.1"
 
-# Стадии сократического диалога: подсказка тьютору на текущий ход
+# Стадии сократического диалога: подсказка тьютору на текущий ход.
+# v2.2: все стадии удерживают ОДНО явление урока. Прежняя формулировка хода 3 («перенеси идею на новый случай»)
+# уводила модель в соседние темы (например, L1-регуляризацию), «новый аспект темы» на ходах 4+ — туда же.
 STAGE_HINTS = {
-    1: "Студент ответил на стартовый вопрос. Отметь одну конкретную мысль из ответа и спроси о МЕХАНИЗМЕ: как и почему это работает.",
-    2: "Подтолкни к анализу ГРАНИЦ применимости: когда подход перестаёт работать, какие у него компромиссы и цена.",
-    3: "Попроси обобщить или перенести идею на новый случай (гипотеза, пример из практики). В конце одной фразой скажи, что обязательный минимум выполнен и диалог можно завершить кнопкой «Завершить» или продолжить.",
+    1: "МЕХАНИЗМ: отметь одну мысль студента и спроси, как и почему работает механизм явления из темы.",
+    2: "ЦЕНА: спроси, чем мы платим за ТОТ ЖЕ метод из темы и что теряем. Другие методы не предлагай.",
+    3: ("ГРАНИЦА: спроси, что сломается у ТОГО ЖЕ метода при крайнем значении его параметра "
+        "(слишком большом или слишком маленьком). Другие методы не предлагай."),
 }
-STAGE_HINT_FREE = "Продолжай углублять: новый аспект темы, контрпример или перенос на другую задачу. Не повторяй уже заданные вопросы."
+# Фразу о минимуме добавляет код, а не модель: в замере с инструкцией в подсказке стадии
+# Qwen3.5-4B выполняла её в 0–50% случаев (docs/eval/).
+FINISH_NOTE = "Обязательный минимум выполнен — можешь нажать «Завершить» или продолжить."
+STAGE_HINT_FREE = ("ПРОВЕРКА: предложи новый контрпример или мысленный эксперимент для ТОГО ЖЕ явления из темы; "
+                   "не повторяй прежние вопросы.")
+
+# Образцовый сократический ход — из другой темы курса, чтобы модель взяла форму, а не содержание
+TUTOR_EXEMPLAR = (
+    "ОБРАЗЕЦ ХОДА (из другой темы, только для формы):\n"
+    "Студент: «StandardScaler просто приводит признаки к одному масштабу.»\n"
+    "Тьютор: «Да, он вычитает среднее и делит на стандартное отклонение. А откуда возьмутся это среднее и отклонение, "
+    "если обучить scaler на всём датасете ещё до разбиения на train и test?»"
+)
 
 SOLO_RUBRIC = (
     "Уровни понимания (оценивай КАЖДЫЙ ответ студента отдельно, ответы тьютора не оцениваются):\n"
@@ -158,36 +182,142 @@ class LLMService:
     # -----------------------------------------------------------------
     # Промпт тьютора
     # -----------------------------------------------------------------
+    @staticmethod
+    def _clean(text: str) -> str:
+        return re.sub(r"\s+", " ", text or "").strip()
+
+    def _anchor(self, topic_id: str) -> Tuple[str, List[str]]:
+        """Якорь занятия: ключевой вопрос урока и 4–6 целевых понятий."""
+        resolved = resolve_topic_id(topic_id)
+        return rag_service.get_key_question(resolved), rag_service.get_key_concepts(resolved)
+
+    def _concept_regex(self, topic_id: str) -> Optional["re.Pattern"]:
+        """
+        Основы главных терминов из целевых понятий («ко-адаптация (co-adaptation)» -> ко-адапт|co-adapt).
+        Берётся первое слово каждого термина (до «:», через « и », скобки — отдельный термин).
+        """
+        _, concepts = self._anchor(topic_id)
+        stems = set()
+        for concept in concepts:
+            head = concept.split(":")[0]
+            for seg in re.split(r"\(|\)|\s+и\s+|;|,", head):
+                words = re.findall(r"[\w-]+", seg.lower().replace("ё", "е"))
+                if words and len(words[0]) >= 4:
+                    w = words[0]
+                    stems.add(re.escape(w[: max(4, len(w) - 3)]))
+        return re.compile("|".join(sorted(stems)), re.IGNORECASE) if stems else None
+
+    def _concept_hits(self, topic_id: str, text: str) -> int:
+        rx = self._concept_regex(topic_id)
+        if rx is None:
+            return 1
+        body = re.split(r"Ключевые концепты:", text)[0]  # подвал слайда с автотегами не считаем
+        return len(rx.findall(body.replace("ё", "е").replace("Ё", "Е")))
+
     def _topic_grounding(self, topic_id: str) -> str:
         """
         RAG-контекст темы, фиксированный на всю тему (а не на каждую реплику):
         одинаковый префикс промпта позволяет llama.cpp переиспользовать KV-кэш между ходами и студентами.
+        v2.2: запрос — ключевой вопрос урока + целевые понятия (а не название недели, которое приносило
+        слайды про перцептрон), первым идёт курируемый фрагмент силлабуса по ключевому вопросу.
         """
         resolved = resolve_topic_id(topic_id)
         if resolved in self._topic_grounding_cache:
             return self._topic_grounding_cache[resolved]
-        topic = rag_service.get_topic_data(resolved) or {}
-        query = " ".join(filter(None, [topic.get("title"), rag_service.get_initial_prompt(resolved)]))
+        key_question, concepts = self._anchor(resolved)
+        query = " ".join([key_question] + concepts)
+        chunks: List[Dict[str, Any]] = list(rag_service.get_anchor_notes(resolved, query))
         try:
-            chunks = rag_service.retrieve_chunks(query or resolved, resolved, top_k=settings.TUTOR_GROUNDING_CHUNKS)
+            slides = rag_service.retrieve_chunks(query, resolved, top_k=settings.TUTOR_GROUNDING_CHUNKS * 4)
+            # Только слайды, в показываемой части которых реально есть целевые понятия (>= 2 упоминаний):
+            # иначе в конспект попадали «функции потерь», «нейросети требуют много вычислений» и пример CNN,
+            # и тьютор спрашивал о них.
+            relevant = []
+            for s in slides:
+                piece = self._clean(s.get("content", ""))[: settings.TUTOR_SLIDE_CHARS]
+                if self._concept_hits(resolved, piece) >= settings.TUTOR_MIN_CONCEPT_HITS:
+                    relevant.append({**s, "content": piece})
+            chunks += relevant[: settings.TUTOR_GROUNDING_CHUNKS]
         except Exception as e:
             logger.warning(f"RAG grounding failed for {resolved}: {e}")
-            chunks = []
         budget = settings.TUTOR_GROUNDING_CHARS
         parts: List[str] = []
+        seen = set()
         for c in chunks:
-            text = re.sub(r"\s+", " ", c.get("content", "")).strip()
-            if not text or budget <= 0:
+            text = self._clean(c.get("content", ""))
+            if not text or budget <= 0 or text[:80] in seen:
                 continue
+            seen.add(text[:80])
             piece = text[: min(len(text), budget)]
             parts.append(f"[{c.get('title', 'Лекция')}]: {piece}")
             budget -= len(piece)
-        grounding = "\n".join(parts) or "(материалы лекции не найдены — опирайся на название темы)"
+        grounding = "\n".join(parts) or "(материалы лекции не найдены — опирайся на ключевой вопрос урока)"
         self._topic_grounding_cache[resolved] = grounding
         return grounding
 
     def reset_grounding_cache(self):
         self._topic_grounding_cache.clear()
+
+    async def _student_fragment(self, topic_id: str, student_message: str) -> str:
+        """
+        Один фрагмент лекции по последнему ответу студента (смещённый к понятиям урока, чтобы ответ «про CNN»
+        не притягивал слайды про CNN). Идёт в КОНЕЦ последнего сообщения — префикс и KV-кэш не страдают.
+        """
+        if not settings.TUTOR_STUDENT_FRAGMENT or len(student_message.split()) < 4:
+            return ""
+        resolved = resolve_topic_id(topic_id)
+        _, concepts = self._anchor(resolved)
+        query = f"{student_message} {' '.join(concepts[:3])}"
+        try:
+            chunks = await rag_service.retrieve_chunks_async(query, resolved, top_k=3)
+        except Exception as e:
+            logger.warning(f"RAG fragment failed for {resolved}: {e}")
+            return ""
+        grounding = self._topic_grounding(resolved)
+        for c in chunks:
+            piece = self._clean(c.get("content", ""))[: settings.TUTOR_FRAGMENT_CHARS]
+            # Понятия должны быть в той части, которую увидит модель: иначе «Dropout» в коде в конце слайда
+            # протаскивал в промпт начало слайда про CNN или стоимость вычислений.
+            if (piece and piece[:80] not in grounding
+                    and self._concept_hits(resolved, piece) >= settings.TUTOR_MIN_CONCEPT_HITS):
+                return piece
+        return ""
+
+    def _tutor_system_prompt(self, topic_id: str, course_name: Optional[str] = None) -> str:
+        """Системный промпт тьютора. Зависит ТОЛЬКО от темы (и курса): это кешируемый префикс llama.cpp."""
+        resolved = resolve_topic_id(topic_id)
+        topic = rag_service.get_topic_data(resolved) or {}
+        topic_title = topic.get("title", resolved)
+        effective_course = self._resolve_course_name(resolved, course_name)
+        key_question, concepts = self._anchor(resolved)
+        concepts_line = "; ".join(concepts) if concepts else topic_title
+        exemplar = f"{TUTOR_EXEMPLAR}\n" if settings.TUTOR_EXEMPLAR else ""
+        return (
+            f"Ты — сократический тьютор Themis Project, курс «{effective_course}», тема «{topic_title}».\n"
+            f"КЛЮЧЕВОЙ ВОПРОС УРОКА: «{key_question}»\n"
+            f"ЦЕЛЕВЫЕ ПОНЯТИЯ: {concepts_line}.\n"
+            "Правила:\n"
+            "1. Цель всего диалога — чтобы студент САМ ответил на ключевой вопрос урока. Каждый твой вопрос "
+            "приближает его к этому ответу и касается целевых понятий.\n"
+            "2. Соседние темы курса (другие архитектуры и методы, оптимизаторы, скорость и стоимость вычислений, "
+            "примеры из других задач) не открывай. Если студент уходит в сторону — одной фразой признай его мысль "
+            "и вопросом верни к ключевому вопросу.\n"
+            "3. Не давай готовых ответов и не пересказывай лекцию. Задавай ровно ОДИН вопрос; реплика заканчивается знаком «?».\n"
+            "4. Отвечай по-русски, доброжелательно, 2–3 коротких предложения, без списков и заголовков.\n"
+            "5. Если студент ошибается — мягко укажи, где ошибка, и спроси так, чтобы он нашёл её сам. "
+            "Если студент не знает — дай маленькую зацепку из конспекта и задай вопрос попроще по той же теме.\n"
+            "6. Не оценивай студента, не упоминай аудит и служебные пометки.\n"
+            f"{exemplar}"
+            f"КОНСПЕКТ ЛЕКЦИИ:\n{self._topic_grounding(resolved)}"
+        )
+
+    def _turn_reminder(self, topic_id: str) -> str:
+        key_question, concepts = self._anchor(topic_id)
+        core = ", ".join(c.split(" (")[0].split(":")[0] for c in concepts[:4])
+        if settings.TUTOR_REMINDER_FULL or not core:
+            return f"Тема диалога: {key_question}" + (f" (понятия: {core})" if core else "")
+        # Компактно: сам ключевой вопрос уже в системном промпте, здесь — только понятия (~20 токенов вместо ~60)
+        return f"Тема диалога: {core} (ключевой вопрос урока)."
 
     def _build_tutor_messages(
         self,
@@ -196,29 +326,52 @@ class LLMService:
         student_message: str,
         history: List[Dict[str, str]],
         course_name: Optional[str] = None,
+        student_fragment: Optional[str] = None,
     ) -> List[Dict[str, str]]:
+        """
+        [system: правила + якорь + образец + конспект темы]  — стабилен для темы (KV-кэш llama.cpp)
+        [история диалога]                                     — сырые реплики, совпадает между ходами
+        [user: ответ студента + служебный блок]               — всё, что меняется от хода к ходу:
+              напоминание темы, подсказка стадии, фрагмент лекции по ответу студента.
+        """
         resolved = resolve_topic_id(topic_id)
-        topic = rag_service.get_topic_data(resolved) or {}
-        topic_title = topic.get("title", resolved)
-        effective_course = self._resolve_course_name(resolved, course_name)
-        system_prompt = (
-            f"Ты — сократический тьютор Themis Project, курс «{effective_course}», тема «{topic_title}».\n"
-            "Правила:\n"
-            "1. Не давай готовых ответов и не читай лекцию. Задавай ОДИН наводящий вопрос за ход.\n"
-            "2. Отвечай по-русски, доброжелательно, 2–3 предложения. Без списков и заголовков.\n"
-            "3. Опирайся на материалы лекции ниже; если студент ошибается — мягко укажи, где проверить мысль.\n"
-            "4. Не оценивай студента баллами и не упоминай аудит.\n"
-            f"МАТЕРИАЛЫ ЛЕКЦИИ:\n{self._topic_grounding(resolved)}"
-        )
-        stage = STAGE_HINTS.get(turn_number, STAGE_HINT_FREE)
-        messages = [{"role": "system", "content": system_prompt}]
+        messages = [{"role": "system", "content": self._tutor_system_prompt(resolved, course_name)}]
         messages.extend(history)
-        # Подсказка стадии — в конце пользовательского сообщения, чтобы не ломать кешируемый префикс
-        messages.append({
-            "role": "user",
-            "content": f"{student_message}\n\n(Служебная подсказка тьютору, ход {turn_number}: {stage})",
-        })
+        stage = STAGE_HINTS.get(turn_number, STAGE_HINT_FREE)
+        service = [
+            f"[Служебно, ход {turn_number}, не цитировать] {self._turn_reminder(resolved)}",
+            f"Стадия — {stage}",
+        ]
+        if student_fragment:
+            service.append(f"Фрагмент лекции по ответу студента: {student_fragment}")
+        service.append("2–3 предложения, в конце один вопрос.")
+        messages.append({"role": "user", "content": f"{student_message}\n\n" + "\n".join(service)})
         return messages
+
+    # -----------------------------------------------------------------
+    # Дешёвая проверка реплики тьютора
+    # -----------------------------------------------------------------
+    @staticmethod
+    def _count_sentences(text: str) -> int:
+        parts = re.split(r"(?<=[.!?…])\s+", (text or "").strip())
+        return len([p for p in parts if len(re.findall(r"\w", p)) >= 2])
+
+    def _reply_needs_retry(self, text: str) -> bool:
+        """Нет вопроса или реплика длиннее TUTOR_MAX_SENTENCES предложений."""
+        return "?" not in (text or "") or self._count_sentences(text) > settings.TUTOR_MAX_SENTENCES
+
+    @staticmethod
+    def _finish_note(turn_number: int, reply_so_far: str) -> str:
+        """Фраза «минимум выполнен» на ходе TARGET_TURNS, если модель не сказала этого сама."""
+        if turn_number == settings.TARGET_TURNS and "заверш" not in (reply_so_far or "").lower():
+            return FINISH_NOTE
+        return ""
+
+    def _fallback_question(self, topic_id: str) -> str:
+        """Уточняющий вопрос, который дописывается к стриму, если модель забыла спросить."""
+        key_question, _ = self._anchor(topic_id)
+        q = key_question.rstrip("?").strip()
+        return f"Как это связано с ключевым вопросом урока: {q[:1].lower() + q[1:]}?"
 
     async def generate_socratic_reply(
         self,
@@ -236,16 +389,33 @@ class LLMService:
             return self._mock_socratic_reply(topic_id, turn_number, student_message)
 
         try:
-            messages = self._build_tutor_messages(topic_id, turn_number, student_message, history, course_name)
+            fragment = await self._student_fragment(topic_id, student_message)
+            messages = self._build_tutor_messages(topic_id, turn_number, student_message, history, course_name,
+                                                  student_fragment=fragment)
             dialog_timeout, _ = self._timeouts()
-            resp = await client.chat.completions.create(
-                model=self.dialog_model,
-                messages=messages,
-                temperature=0.7,
-                max_tokens=settings.TUTOR_MAX_TOKENS,
-                timeout=dialog_timeout,
-            )
-            return resp.choices[0].message.content.strip()
+
+            async def _once() -> str:
+                resp = await client.chat.completions.create(
+                    model=self.dialog_model,
+                    messages=messages,
+                    temperature=settings.TUTOR_TEMPERATURE,
+                    max_tokens=settings.TUTOR_MAX_TOKENS,
+                    timeout=dialog_timeout,
+                )
+                return (resp.choices[0].message.content or "").strip()
+
+            reply = await _once()
+            # Дешёвая проверка: без вопроса или слишком длинно -> одна перегенерация (префикс уже в KV-кэше,
+            # повтор стоит только генерации). Берём лучший из двух вариантов.
+            if settings.TUTOR_REPLY_CHECK and self._reply_needs_retry(reply):
+                logger.info("Tutor reply failed cheap check (no '?' or too long); regenerating once.")
+                retry = await _once()
+                if not self._reply_needs_retry(retry) or ("?" in retry and "?" not in reply):
+                    reply = retry
+            if settings.TUTOR_REPLY_CHECK and "?" not in reply:
+                reply = f"{reply} {self._fallback_question(topic_id)}".strip()
+            note = self._finish_note(turn_number, reply)
+            return f"{reply} {note}".strip() if note else reply
         except Exception as e:
             self.trip_circuit(60.0)
             logger.error(f"Error calling live LLM dialog service: {e}. Circuit breaker tripped. Falling back to mock.")
@@ -272,13 +442,16 @@ class LLMService:
             return
 
         yielded_chars: int = 0
+        yielded_parts: List[str] = []
         try:
-            messages = self._build_tutor_messages(topic_id, turn_number, student_message, history, course_name)
+            fragment = await self._student_fragment(topic_id, student_message)
+            messages = self._build_tutor_messages(topic_id, turn_number, student_message, history, course_name,
+                                                  student_fragment=fragment)
             dialog_timeout, _ = self._timeouts()
             response_stream = await client.chat.completions.create(
                 model=self.dialog_model,
                 messages=messages,
-                temperature=0.7,
+                temperature=settings.TUTOR_TEMPERATURE,
                 max_tokens=settings.TUTOR_MAX_TOKENS,
                 stream=True,
                 timeout=dialog_timeout,
@@ -288,7 +461,16 @@ class LLMService:
                     delta = chunk.choices[0].delta.content
                     if delta:
                         yielded_chars += len(delta)
+                        yielded_parts.append(delta)
                         yield delta
+            # Стрим уже показан студенту, перегенерация дала бы двойной вывод. Поэтому проверка — после генерации:
+            # если вопроса нет, дописываем короткий уточняющий вопрос к ключевой теме. Длину стрима не правим.
+            if settings.TUTOR_REPLY_CHECK and yielded_chars and "?" not in "".join(yielded_parts):
+                logger.info("Streamed tutor reply has no question; appending clarifying question.")
+                yield " " + self._fallback_question(topic_id)
+            note = self._finish_note(turn_number, "".join(yielded_parts)) if yielded_chars else ""
+            if note:
+                yield " " + note
         except Exception as e:
             self.trip_circuit(60.0)
             logger.error(f"Error calling live LLM dialog stream service: {e}. Circuit breaker tripped.")
@@ -456,16 +638,16 @@ class LLMService:
             return (f"Интересная мысль по теме «{topic_title}»! "
                     "А какой механизм лежит в основе этого явления? Попробуй объяснить причинно-следственную связь.")
         if turn_number == 2:
-            return ("Хорошее углубление в механизмы! Теперь давай посмотрим на границы применимости: "
-                    "в каких сценариях или при каких входных данных этот подход перестанет работать?")
+            return ("Хорошее углубление в механизмы! Теперь давай посмотрим на цену этого подхода: "
+                    "что мы теряем, когда его применяем, и чем за это платим?")
         if turn_number == 3:
-            return ("Сильный ход мысли. Попробуй перенести идею на другую задачу курса — что изменится? "
-                    "Обязательный минимум выполнен: можешь завершить диалог или продолжить.")
+            return ("Сильный ход мысли. Обязательный минимум выполнен: можешь завершить диалог или продолжить. "
+                    "А что сломается, если довести главный параметр этого подхода до крайнего значения?")
         follow_ups = [
             "Какой контрпример мог бы опровергнуть твоё рассуждение?",
             "Как бы ты экспериментально проверил эту гипотезу на реальных данных?",
-            "Какие компромиссы появятся, если масштабировать решение в 10 раз?",
-            "Как эта идея связана с другими темами курса?",
+            "Представь мысленный эксперимент: что изменится, если убрать этот механизм совсем?",
+            "При каком условии твоё объяснение перестало бы быть верным?",
             "Что из сказанного ты считаешь самым спорным и почему?",
         ]
         return follow_ups[(turn_number - 4) % len(follow_ups)]
