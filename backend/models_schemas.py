@@ -8,7 +8,7 @@ Pydantic v2 схемы для системы Themis Project (v2.0):
 """
 
 from typing import List, Optional, Tuple, Dict, Any
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -48,6 +48,10 @@ class AuditExtractionResult(BaseModel):
     turns_probabilities: List[TurnSOLOProbabilities] = Field(
         ..., description="Оценка вероятностей SOLO по каждому шагу диалога"
     )
+    source: str = Field(
+        default="llm",
+        description="Происхождение извлечения: llm | mock | seed. mock/seed помечаются в карточке как DEMO."
+    )
 
 
 # =====================================================================
@@ -80,6 +84,12 @@ class StudentAuditRecord:
     zone: str = "NO_SIGNAL"                 # NO_SIGNAL | NORMAL | WATCHLIST | AUDIT_TRIGGER | HIGH_DISCREPANCY
     telemetry_clean: bool = True            # Флаг чистоты ввода (без аномального copy-paste)
     teacher_decision: Optional[str] = None  # Решение преподавателя (напр. RECTIFIED_BY_PROFESSOR)
+
+    # v2.1
+    g_prof_original: Optional[float] = None  # Исходная очная оценка (база когорты; решение её не меняет)
+    paste_turns: List[int] = field(default_factory=list)       # Реплики со вставкой: не входят в «потолок»
+    turn_scores: List[Dict[str, Any]] = field(default_factory=list)  # Глубина каждой реплики (для карточки)
+    ceiling_turns: List[int] = field(default_factory=list)     # Номера реплик, сформировавших потолок
 
 
 # =====================================================================
@@ -151,6 +161,10 @@ class DashboardResponse(BaseModel):
     distribution: DashboardDistribution
     alerts_count: Dict[str, int]
     students: Optional[List[Dict[str, Any]]] = None
+    # v2.1: при N < min_cohort_n зоны предварительные (только абсолютная Δ⁺, без фиолетовой)
+    cohort_n_valid: int = 0
+    min_cohort_n: int = 8
+    cohort_preliminary: bool = False
 
 
 class ReportSOLOAnalysis(BaseModel):
@@ -161,6 +175,11 @@ class ReportSOLOAnalysis(BaseModel):
     socratic_initiative_bonus: float
     k_density: float
     c_sample: float
+    # v2.1
+    socratic_initiative: bool = False
+    turn_scores: List[Dict[str, Any]] = Field(default_factory=list)
+    ceiling_turns: List[int] = Field(default_factory=list)
+    concept_target: int = 4
 
 
 class ReportEvidence(BaseModel):
@@ -183,6 +202,11 @@ class AIReportResponse(BaseModel):
     recommended_action: str
     dialog_transcript: List[Dict[str, Any]] = Field(default_factory=list)
     telemetry_clean: bool = True
+    # v2.1
+    g_prof_original: Optional[float] = None
+    extraction_source: str = "llm"
+    cohort_preliminary: bool = False
+    teacher_decision: Optional[str] = None
 
 
 class TeacherDecisionRequest(BaseModel):

@@ -438,7 +438,7 @@ def test_end_to_end_data_lineage_and_streaming_audit(client, monkeypatch):
     rec = db_records[student_id]
     assert rec.session_status == "COMPLETED"
     assert rec.ai_depth_score is not None
-    # Канонический балл Студента К. — 93.5
+    # Канонический балл Студента К. — 90.9
     assert rec.ai_depth_score >= 90.0
     assert rec.rectified_delta > 0.0
     assert rec.extraction is not None

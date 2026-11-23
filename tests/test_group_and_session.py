@@ -112,7 +112,7 @@ def test_dashboard_group_1_distribution_math(client):
 def test_reset_student_to_initial_state(client):
     """
     Проверка отката Студента К. до начальной очной оценки без ИИ:
-    - Сбрасывает оценку 93.5 до None
+    - Сбрасывает оценку 90.9 до None
     - Очищает реплики диалога и сессии в памяти и SQLite
     - Пересчитывает когорту (completed становится 11, purple становится 0)
     """
@@ -146,7 +146,7 @@ def test_reset_student_to_initial_state(client):
 
 def test_restore_canonical_benchmark_for_student_k(client):
     """
-    Проверка быстрого восстановления канонического эталона (93.5, +3.73σ)
+    Проверка быстрого восстановления канонического эталона (90.9, +3.27σ)
     после сброса.
     """
     # Сначала сбрасываем
@@ -157,9 +157,9 @@ def test_restore_canonical_benchmark_for_student_k(client):
     assert resp.status_code == 200
     data = resp.json()
     assert data["status"] == "SUCCESS"
-    assert data["ai_depth_score"] == 93.5
-    assert data["rectified_delta"] == 23.5
-    assert data["z_score"] == 3.73
+    assert data["ai_depth_score"] == 90.9
+    assert data["rectified_delta"] == 20.9
+    assert data["z_score"] == 3.27
     assert data["zone"] == "HIGH_DISCREPANCY"
 
     # Проверяем восстановление сессии и реплик

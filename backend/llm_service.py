@@ -32,6 +32,9 @@ class LLMService:
         self.client: Optional[AsyncOpenAI] = None
         self._client_loop = None
         self._circuit_breaker_until: float = 0.0
+        # Имена моделей определены всегда, даже если клиент ещё не инициализирован (mock-режим)
+        self.dialog_model = settings.GEMINI_MODEL if self.mode == "gemini" else settings.QWEN_DIALOG_MODEL
+        self.audit_model = settings.GEMINI_MODEL if self.mode == "gemini" else settings.QWEN_AUDIT_MODEL
         self._init_client()
 
     def is_circuit_open(self) -> bool:

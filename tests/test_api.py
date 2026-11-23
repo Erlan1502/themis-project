@@ -155,7 +155,7 @@ def test_report_stud_k(client):
     """
     Тест эндпоинта 5: AI Discrepancy Report для Студента К.
     Студент К. восстанавливается в канонический эталон.
-    Инварианты: grade=70.0, ai_depth_score=93.5, delta=23.5, z_score=3.73, zone=HIGH_DISCREPANCY.
+    Инварианты: grade=70.0, ai_depth_score=90.9, delta=20.9, z_score=3.27, zone=HIGH_DISCREPANCY.
     """
     client.post("/api/v1/student/stud_aai_042/restore_canonical")
     resp = client.get("/api/v1/audit/report/stud_aai_042?topic_id=topic_05_regularization")
@@ -163,16 +163,18 @@ def test_report_stud_k(client):
     data = resp.json()
     assert data["student_id"] == "stud_aai_042"
     assert data["in_class_grade"] == 70.0
-    assert data["ai_depth_score"] == 93.5
-    assert data["rectified_delta"] == 23.5
-    assert data["z_score"] == 3.73
+    assert data["ai_depth_score"] == 90.9
+    assert data["rectified_delta"] == 20.9
+    assert data["z_score"] == 3.27
     assert data["zone"] == "HIGH_DISCREPANCY"
-    assert "93.5" in data["non_credit_notice"]
+    assert "90.9" in data["non_credit_notice"]
     assert data["solo_analysis"]["dominant_level"] == "Extended Abstract (SOLO Level 3)"
-    assert data["solo_analysis"]["aggregated_probabilities"]["p1"] == 0.05
-    assert data["solo_analysis"]["aggregated_probabilities"]["p2"] == 0.15
-    assert data["solo_analysis"]["aggregated_probabilities"]["p3"] == 0.80
-    assert data["solo_analysis"]["e_d_squared"] == 7.85
+    # v2.1: потолок = 0.75·реплика 3 + 0.25·реплика 2
+    assert data["solo_analysis"]["aggregated_probabilities"]["p1"] == 0.0
+    assert data["solo_analysis"]["aggregated_probabilities"]["p2"] == 0.25
+    assert data["solo_analysis"]["aggregated_probabilities"]["p3"] == 0.75
+    assert data["solo_analysis"]["ceiling_turns"] == [3, 2]
+    assert data["solo_analysis"]["e_d_squared"] == 7.75
     assert len(data["evidence"]["student_quotes"]) >= 1
     assert "underfitting" in data["evidence"]["mastered_concepts"]
     assert data["evidence"]["telemetry_clean"] is True

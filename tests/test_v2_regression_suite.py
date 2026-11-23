@@ -223,7 +223,7 @@ def test_cohort_invariance_after_db_restart():
 
     assert rec_042 is not None
     assert rec_042.zone == "HIGH_DISCREPANCY"
-    assert rec_042.ai_depth_score == 93.5
+    assert rec_042.ai_depth_score == 90.9
 
     # Ни у одного из 12 студентов S_depth не обрушился в 57.4
     topic_records = db_records.get_topic_records(CANONICAL_COURSE_ID, CANONICAL_TOPIC_ID)
@@ -322,8 +322,8 @@ def test_multi_course_and_multi_topic_isolation():
     assert w1_check is not None
 
     # Неделя 9 осталась полностью неизменной
-    assert w9_check.ai_depth_score == 93.5
-    assert w9_check.rectified_delta == 23.5
+    assert w9_check.ai_depth_score == 90.9
+    assert w9_check.rectified_delta == 20.9
     assert w9_check.zone == "HIGH_DISCREPANCY"
     assert w9_check.topic_id == "week_09_deep_learning"
 
@@ -336,7 +336,7 @@ def test_multi_course_and_multi_topic_isolation():
     topic_w9_records = get_topic_records(CANONICAL_COURSE_ID, "week_09_deep_learning")
     topic_w1_records = get_topic_records(CANONICAL_COURSE_ID, "week_01_tools_python")
 
-    assert any(r.student_id == "stud_aai_042" and r.ai_depth_score == 93.5 for r in topic_w9_records)
+    assert any(r.student_id == "stud_aai_042" and r.ai_depth_score == 90.9 for r in topic_w9_records)
     assert any(r.student_id == "stud_aai_042" and r.ai_depth_score == 78.5 for r in topic_w1_records)
 
 

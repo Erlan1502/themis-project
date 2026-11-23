@@ -33,6 +33,7 @@ from backend.models_schemas import (
     ReportSOLOAnalysis,
     ReportEvidence,
     StudentAuditRecord,
+    AuditExtractionResult,
     TeacherDecisionRequest,
     TeacherDecisionResponse,
     SystemHealthResponse,
@@ -157,6 +158,9 @@ engine = ThemisMathEngine(
     sigma_min=settings.SIGMA_MIN,
     prior_weight_n=settings.PRIOR_WEIGHT_N,
     use_bayesian_shrinkage=settings.USE_BAYESIAN_SHRINKAGE,
+    ceiling_weights=(settings.CEILING_WEIGHT_BEST, settings.CEILING_WEIGHT_SECOND),
+    concept_target=settings.CONCEPT_TARGET,
+    min_cohort_n=settings.MIN_COHORT_N,
 )
 
 
@@ -362,7 +366,8 @@ class StudentRecordRegistry(dict):
         if row.get("extraction_json"):
             try:
                 extraction = AuditExtractionResult.model_validate_json(row["extraction_json"])
-            except Exception:
+            except Exception as e:
+                logger.warning(f"Не удалось восстановить extraction_json для {row.get('student_id')}: {e}")
                 extraction = None
         rec = StudentAuditRecord(
             student_id=row["student_id"],
@@ -383,9 +388,34 @@ class StudentRecordRegistry(dict):
             telemetry_clean=bool(row.get("telemetry_clean", 1)),
             teacher_decision=row.get("teacher_decision"),
         )
-        if rec.extraction and rec.turns_count >= settings.TARGET_TURNS:
+        apply_record_meta(rec, row.get("meta_json"))
+        if rec.extraction and rec.session_status == "COMPLETED" and rec.turns_count >= 2:
             engine.compute_individual_depth(rec)
+        elif rec.session_status == "COMPLETED" and rec.extraction is None:
+            # Нет доказательной базы — нет диагностического балла (балл без карточки вводит в заблуждение)
+            rec.ai_depth_score = None
+            rec.zone = "NO_SIGNAL"
         return rec
+
+
+def record_meta_json(rec: StudentAuditRecord) -> str:
+    """Служебные поля v2.1, не имеющие отдельных колонок в student_audits."""
+    return json.dumps({
+        "g_prof_original": getattr(rec, "g_prof_original", None),
+        "paste_turns": list(getattr(rec, "paste_turns", []) or []),
+    })
+
+
+def apply_record_meta(rec: StudentAuditRecord, meta_json: Optional[str]) -> None:
+    meta: Dict[str, Any] = {}
+    if meta_json:
+        try:
+            meta = json.loads(meta_json) or {}
+        except Exception:
+            meta = {}
+    original = meta.get("g_prof_original")
+    rec.g_prof_original = float(original) if original is not None else rec.in_class_grade
+    rec.paste_turns = [int(x) for x in meta.get("paste_turns", []) if isinstance(x, (int, float))]
 
 
 db_records = StudentRecordRegistry()
@@ -443,6 +473,7 @@ def sync_records_to_sqlite():
             "extraction_json": r.extraction.model_dump_json() if r.extraction else None,
             "telemetry_clean": getattr(r, "telemetry_clean", True),
             "teacher_decision": getattr(r, "teacher_decision", None),
+            "meta_json": record_meta_json(r),
         })
     bulk_save_student_audits(items)
 
@@ -458,10 +489,24 @@ def reset_database(load_from_db_if_exists: bool = False):
 
     existing_audits = get_all_student_audits() if load_from_db_if_exists else []
     if existing_audits:
+        seed_by_key = {
+            (r.student_id, r.course_id, resolve_topic_id(r.topic_id)): r
+            for r in get_canonical_seed_records()
+        }
         for row in existing_audits:
             rec = db_records._row_to_record(row)
             cid = rec.course_id or CANONICAL_COURSE_ID
             tid = resolve_topic_id(rec.topic_id or CANONICAL_TOPIC_ID)
+            # Ремонт устаревших демо-записей: завершённый сид без доказательной базы
+            # (extraction_json = NULL от старых версий) заменяется каноническим сидом.
+            seed_rec = seed_by_key.get((rec.student_id, cid, tid))
+            if (
+                seed_rec is not None
+                and row.get("session_status") == "COMPLETED"
+                and not row.get("extraction_json")
+                and seed_rec.session_status == "COMPLETED"
+            ):
+                rec = seed_rec
             db_records[(rec.student_id, cid, tid)] = rec
         pairs = set((cid, tid) for (sid, cid, tid) in db_records.keys() if isinstance((sid, cid, tid), tuple))
         for cid, tid in pairs:
@@ -543,7 +588,8 @@ async def run_background_audit(
             topic_id=resolved_topic,
             dialog_turns=dialog_turns,
         )
-        rec.extraction = extraction
+        # Заморозка: ранее оценённые реплики не переоцениваются, концепты накапливаются
+        rec.extraction = engine.merge_frozen_extraction(rec.extraction, extraction)
         rec.session_status = "COMPLETED"
         engine.compute_individual_depth(rec)
         db_records.recompute_topic_cohort(rec.course_id, rec.topic_id)
@@ -584,7 +630,9 @@ async def run_background_audit(
             if not rec:
                 rec = db_records.get(student_id)
             if rec:
-                rec.extraction = llm_service._mock_audit_extraction(resolved_topic, dialog_turns)
+                rec.extraction = engine.merge_frozen_extraction(
+                    rec.extraction, llm_service._mock_audit_extraction(resolved_topic, dialog_turns)
+                )
                 rec.session_status = "COMPLETED"
                 engine.compute_individual_depth(rec)
                 db_records.recompute_topic_cohort(rec.course_id, rec.topic_id)
@@ -1219,9 +1267,11 @@ async def dialog_turn(req: DialogTurnRequest):
     # Валидный новый шаг диалога
     turn_number = len(previous_msgs) + 1
 
-    # Сохраняем телеметрию
+    # Сохраняем телеметрию: реплика со вставкой не может формировать «потолок» SOLO
     if req.paste_detected:
         record.telemetry_clean = False
+        if turn_number not in record.paste_turns:
+            record.paste_turns.append(turn_number)
 
     # Оценка токенов только для уникальных содержательных сообщений
     word_count = len(req.student_message.split())
@@ -1273,7 +1323,7 @@ async def dialog_turn(req: DialogTurnRequest):
             topic_id=session["topic_id"],
             dialog_turns=valid_dialog_turns,
         )
-        record.extraction = extraction
+        record.extraction = engine.merge_frozen_extraction(record.extraction, extraction)
         # Вычисляем глубину S_depth
         engine.compute_individual_depth(record)
         # Слой 3B: Обновляем когортное распределение темы
@@ -1446,6 +1496,8 @@ async def dialog_turn_stream(req: DialogTurnRequest, request: Request, backgroun
             turn_number = len(previous_msgs) + 1
             if req.paste_detected:
                 record.telemetry_clean = False
+                if turn_number not in record.paste_turns:
+                    record.paste_turns.append(turn_number)
 
             word_count = len(req.student_message.split())
             record.total_tokens += max(10, int(word_count * 1.3))
@@ -1653,6 +1705,7 @@ async def sync_in_class_grades(req: GradeSyncRequest):
         if item.student_id in db_records:
             rec = db_records[item.student_id]
             rec.in_class_grade = item.in_class_grade
+            rec.g_prof_original = item.in_class_grade  # новая ведомость — новая база сравнения
             rec.course_id = req.course_id
             rec.topic_id = resolved_topic
             synced += 1
@@ -1715,7 +1768,9 @@ async def get_audit_dashboard(
             "zone": r.zone,
             "telemetry_clean": getattr(r, "telemetry_clean", True),
             "teacher_decision": getattr(r, "teacher_decision", None),
-            "has_report": r.extraction is not None,
+            "has_report": r.extraction is not None and r.session_status == "COMPLETED",
+            "g_prof_original": engine.baseline_grade(r),
+            "extraction_source": getattr(r.extraction, "source", None) if r.extraction else None,
         })
 
     # Сортируем: сначала Purple, затем Red, Yellow, Green, No Signal
@@ -1739,6 +1794,9 @@ async def get_audit_dashboard(
         distribution=dist,
         alerts_count=summary["alerts_count"],
         students=students_data,
+        cohort_n_valid=summary.get("n_valid", 0),
+        min_cohort_n=summary.get("min_cohort_n", engine.min_cohort_n),
+        cohort_preliminary=bool(summary.get("preliminary", False)),
     )
 
 
@@ -1767,8 +1825,9 @@ async def get_student_report(
         )
 
     ext = rec.extraction
-    if (rec.e_d_squared is None or rec.agg_probabilities == (0.0, 0.0, 0.0)) and rec.extraction:
+    if (rec.e_d_squared is None or rec.agg_probabilities == (0.0, 0.0, 0.0) or not rec.turn_scores) and rec.extraction:
         engine.compute_individual_depth(rec)
+    cohort_summary = db_records.recompute_topic_cohort(rec.course_id, rec.topic_id) or {}
     p1, p2, p3 = rec.agg_probabilities
 
     # Определяем доминирующий когнитивный уровень
@@ -1784,9 +1843,13 @@ async def get_student_report(
         aggregated_probabilities={"p1": p1, "p2": p2, "p3": p3},
         e_d_squared=rec.e_d_squared,
         s_solo_calibrated=rec.s_solo,
-        socratic_initiative_bonus=1.0 if ext.socratic_initiative else 0.0,
+        socratic_initiative_bonus=engine.initiative_bonus if ext.socratic_initiative else 0.0,
         k_density=rec.k_density,
         c_sample=rec.c_sample,
+        socratic_initiative=bool(ext.socratic_initiative),
+        turn_scores=list(getattr(rec, "turn_scores", []) or []),
+        ceiling_turns=list(getattr(rec, "ceiling_turns", []) or []),
+        concept_target=engine.concept_target,
     )
 
     evidence = ReportEvidence(
@@ -1872,6 +1935,10 @@ async def get_student_report(
         recommended_action=recommended_action,
         dialog_transcript=dialog_transcript,
         telemetry_clean=getattr(rec, "telemetry_clean", True),
+        g_prof_original=engine.baseline_grade(rec),
+        extraction_source=getattr(ext, "source", "llm"),
+        cohort_preliminary=bool(cohort_summary.get("preliminary", False)),
+        teacher_decision=getattr(rec, "teacher_decision", None),
     )
 
 
@@ -1926,11 +1993,24 @@ async def submit_teacher_decision(req: TeacherDecisionRequest):
                 detail="Themis policy violation: grade cannot be revised downward"
             )
 
+        # Ректификация ограничена доказательством: не выше диагностического индекса S_depth
+        # Повышение сверх S_depth возможно только как решение преподавателя с обоснованием
+        # (например, по итогам устного блица) — ИИ-индекс сам по себе не даёт больше, чем показал.
+        evidence_cap = max(previous_grade, float(target_rec.ai_depth_score or previous_grade))
+        if updated_grade > evidence_cap + 1e-9 and not (req.comment and req.comment.strip()):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Оценка выше доказательной базы ({round(evidence_cap, 1)}, S_depth = {target_rec.ai_depth_score}) "
+                    "требует обоснования преподавателя в поле comment."
+                ),
+            )
+
+        # Исходная очная оценка сохраняется как база когорты: решение по одному студенту
+        # не сдвигает медиану и не меняет зоны других студентов
+        if getattr(target_rec, "g_prof_original", None) is None:
+            target_rec.g_prof_original = previous_grade
         target_rec.in_class_grade = updated_grade
-        # Пересчитываем дельты для студента
-        if target_rec.ai_depth_score is not None:
-            target_rec.raw_delta = round(target_rec.ai_depth_score - updated_grade, 1)
-            target_rec.rectified_delta = round(max(0.0, target_rec.raw_delta), 1)
 
         comment_part = f" ({req.comment})" if req.comment else ""
         decision_str = f"ACCEPT_RECTIFICATION: {previous_grade} -> {updated_grade}{comment_part}"
@@ -2083,6 +2163,14 @@ async def reset_single_student(
     record.z_score = 0.0
     record.zone = "NO_SIGNAL"
     record.extraction = None
+    record.paste_turns = []
+    record.turn_scores = []
+    record.ceiling_turns = []
+    record.telemetry_clean = True
+    record.teacher_decision = None
+    # Откат принятой ректификации к исходной очной оценке
+    if getattr(record, "g_prof_original", None) is not None:
+        record.in_class_grade = record.g_prof_original
 
     # 4. Пересчитываем когортные метрики темы
     db_records.recompute_topic_cohort(target_course, target_topic)
@@ -2340,6 +2428,9 @@ async def session_opt_out(request: Request, payload: Optional[Dict[str, Any]] = 
         rec.z_score = 0.0
         rec.zone = "NO_SIGNAL"
         rec.extraction = None
+        rec.paste_turns = []
+        rec.turn_scores = []
+        rec.ceiling_turns = []
         db_records.recompute_topic_cohort(target_course, target_topic)
         sync_records_to_sqlite()
         grade = rec.in_class_grade

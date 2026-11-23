@@ -12,6 +12,9 @@ seed_data.py
     * 9 студентов в зоне NORMAL (Green)
     * 2 студента в зоне WATCHLIST (Yellow)
     * 1 студент в зоне HIGH_DISCREPANCY (Purple) — Студент К. (stud_aai_042)
+
+v2.1: очные оценки 11 завершивших подбираются как S_depth − raw_delta, поэтому
+распределение дельт когорты не зависит от версии формулы S_depth.
 """
 
 from typing import List, Dict, Any
@@ -73,7 +76,7 @@ GROUP_1_STUDENT_IDS = [
 
 
 def get_canonical_extraction_stud_k() -> AuditExtractionResult:
-    """Каноническое извлечение доказательств аудита для Студента К. (93.5)."""
+    """Каноническое извлечение доказательств аудита для Студента К. (S_depth v2.1 = 90.9)."""
     return AuditExtractionResult(
         on_topic=True,
         student_quotes=[
@@ -97,7 +100,8 @@ def get_canonical_extraction_stud_k() -> AuditExtractionResult:
             TurnSOLOProbabilities(turn_number=1, p1=0.90, p2=0.10, p3=0.00),
             TurnSOLOProbabilities(turn_number=2, p1=0.00, p2=0.85, p3=0.15),
             TurnSOLOProbabilities(turn_number=3, p1=0.00, p2=0.05, p3=0.95),
-        ]
+        ],
+        source="seed",
     )
 
 
@@ -304,6 +308,7 @@ def get_canonical_seed_records() -> List[StudentAuditRecord]:
             socratic_initiative=init,
             pedagogical_justification=just,
             turns_probabilities=turns,
+            source="seed",
         )
         rec = StudentAuditRecord(
             student_id=sid,
@@ -319,6 +324,11 @@ def get_canonical_seed_records() -> List[StudentAuditRecord]:
             student_name=STUDENT_NAMES_MAP.get(sid, sid),
         )
         engine.compute_individual_depth(rec)
+        # Синтетическая очная оценка подбирается так, чтобы задокументированная дельта когорты
+        # (raw_d) сохранялась при любой версии формулы S_depth: медиана = 2.5, MAD = 3.8.
+        if rec.ai_depth_score is not None:
+            rec.in_class_grade = round(rec.ai_depth_score - raw_d, 1)
+            rec.g_prof_original = rec.in_class_grade
         records.append(rec)
 
     # Добавляем stud_k к completed (всего 12)

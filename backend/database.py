@@ -16,7 +16,8 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Any, Optional
 
-DB_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "themis_data.db")
+# THEMIS_DB_FILE позволяет запускать тесты и демо на отдельной базе, не трогая рабочую
+DB_FILE = os.environ.get("THEMIS_DB_FILE") or os.path.join(os.path.dirname(os.path.dirname(__file__)), "themis_data.db")
 
 CANONICAL_COURSE_ID = "prog_ai_2026"
 CANONICAL_TOPIC_ID = "week_09_deep_learning"
@@ -325,6 +326,15 @@ def init_db():
 
     # Запускаем миграцию на случай существования старой схемы
     _migrate_db(conn)
+
+    # v2.1: служебные поля аудита (исходная G_prof, реплики со вставкой) в JSON-колонке
+    try:
+        cols = [r[1] for r in cursor.execute("PRAGMA table_info(student_audits)").fetchall()]
+        if "meta_json" not in cols:
+            cursor.execute("ALTER TABLE student_audits ADD COLUMN meta_json TEXT")
+            conn.commit()
+    except Exception:
+        pass
 
     # Очистка временных таблиц миграции при наличии
     try:
@@ -1159,6 +1169,7 @@ def save_student_audit(
     topic_id: str = "week_09_deep_learning",
     telemetry_clean: bool = True,
     teacher_decision: Optional[str] = None,
+    meta_json: Optional[str] = None,
 ):
     """Сохранение или обновление записи аудита студента в SQLite."""
     conn = get_connection()
@@ -1168,12 +1179,12 @@ def save_student_audit(
         INSERT OR REPLACE INTO student_audits (
             student_id, course_id, topic_id, student_name, group_id, in_class_grade, session_status,
             turns_count, total_tokens, ai_depth_score, raw_delta, rectified_delta,
-            z_score, zone, extraction_json, telemetry_clean, teacher_decision, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            z_score, zone, extraction_json, telemetry_clean, teacher_decision, meta_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
     """, (
         student_id, course_id, resolved_topic, student_name, group_id, in_class_grade, session_status,
         turns_count, total_tokens, ai_depth_score, raw_delta, rectified_delta,
-        z_score, zone, extraction_json, 1 if telemetry_clean else 0, teacher_decision
+        z_score, zone, extraction_json, 1 if telemetry_clean else 0, teacher_decision, meta_json
     ))
     conn.commit()
     conn.close()
@@ -1187,8 +1198,8 @@ def bulk_save_student_audits(records: List[Dict[str, Any]]):
         INSERT OR REPLACE INTO student_audits (
             student_id, course_id, topic_id, student_name, group_id, in_class_grade, session_status,
             turns_count, total_tokens, ai_depth_score, raw_delta, rectified_delta,
-            z_score, zone, extraction_json, telemetry_clean, teacher_decision, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            z_score, zone, extraction_json, telemetry_clean, teacher_decision, meta_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
     """, [
         (
             r["student_id"],
@@ -1208,6 +1219,7 @@ def bulk_save_student_audits(records: List[Dict[str, Any]]):
             r.get("extraction_json"),
             1 if r.get("telemetry_clean", True) else 0,
             r.get("teacher_decision"),
+            r.get("meta_json"),
         )
         for r in records
     ])

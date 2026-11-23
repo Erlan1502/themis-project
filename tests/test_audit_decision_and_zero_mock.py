@@ -71,23 +71,23 @@ def test_audit_report_dynamic_recommendation_purple_zone(client):
     assert resp.status_code == 200
     report = resp.json()
     assert report["zone"] == "HIGH_DISCREPANCY"
-    assert report["rectified_delta"] == 23.5
+    assert report["rectified_delta"] == 20.9
     assert "Рекомендуется ректификация оценки" in report["recommended_action"]
-    assert "+23.5" in report["recommended_action"]
-    assert "+3.73" in report["recommended_action"]
+    assert "+20.9" in report["recommended_action"]
+    assert "+3.27" in report["recommended_action"]
     assert "underfitting" in report["recommended_action"] or "co-adaptation" in report["recommended_action"]
 
 
 def test_teacher_decision_accept_rectification(client):
     """Проверка принятия ректификации преподавателем с повышением оценки."""
     client.post("/api/v1/student/stud_aai_042/restore_canonical")
-    # Исходная оценка Студента К. — 70.0, диагностический скор — 93.5
+    # Исходная оценка Студента К. — 70.0, диагностический скор — 90.9
     resp = client.post("/api/v1/audit/decision", json={
         "student_id": "stud_aai_042",
         "course_id": "prog_ai_2026",
         "topic_id": "week_09_deep_learning",
         "action": "ACCEPT_RECTIFICATION",
-        "new_grade": 93.5,
+        "new_grade": 90.9,
         "comment": "Отличный ответ по емкости модели",
     })
     assert resp.status_code == 200
@@ -95,14 +95,14 @@ def test_teacher_decision_accept_rectification(client):
     assert data["status"] == "SUCCESS"
     assert data["action"] == "ACCEPT_RECTIFICATION"
     assert data["previous_grade"] == 70.0
-    assert data["updated_grade"] == 93.5
-    assert "ACCEPT_RECTIFICATION: 70.0 -> 93.5" in data["teacher_decision"]
+    assert data["updated_grade"] == 90.9
+    assert "ACCEPT_RECTIFICATION: 70.0 -> 90.9" in data["teacher_decision"]
 
     # Проверяем, что в дашборде оценка обновилась
     dash_resp = client.get("/api/v1/audit/dashboard")
     assert dash_resp.status_code == 200
     stud_k = next(s for s in dash_resp.json()["students"] if s["student_id"] == "stud_aai_042")
-    assert stud_k["in_class_grade"] == 93.5
+    assert stud_k["in_class_grade"] == 90.9
 
 
 def test_teacher_decision_zero_downward_penalty_violation(client):

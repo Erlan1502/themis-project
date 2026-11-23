@@ -39,10 +39,15 @@ class Settings(BaseSettings):
     TARGET_TURNS: int = 3
     DENSITY_ALPHA: float = 3.5
     DENSITY_FLOOR: float = 0.75
-    INITIATIVE_BONUS: float = 1.0
+    INITIATIVE_BONUS: float = 0.0          # v2.1: инициатива — флаг в карточке, а не баллы
     SIGMA_MIN: float = 4.0
     PRIOR_WEIGHT_N: int = 10
     USE_BAYESIAN_SHRINKAGE: bool = False
+    # v2.1: «устойчивый потолок» — веса лучшей и второй по глубине реплики
+    CEILING_WEIGHT_BEST: float = 0.75
+    CEILING_WEIGHT_SECOND: float = 0.25
+    CONCEPT_TARGET: int = 4                # Сколько подтверждённых концептов дают K_cov = 1.0
+    MIN_COHORT_N: int = 8                  # Минимум завершённых сессий для z-зон
 
     model_config = SettingsConfigDict(
         env_file=".env",
