@@ -22,3 +22,10 @@ Thumbs.db
 Лекции Programming AI/
 
 
+
+# Внутренние заметки разработки (локально остаются, в репозиторий не попадают)
+PLAN.md
+UPDATED_PLAN.md
+PROJECT_STATE.md
+REVIEW_*.md
+.claude/
