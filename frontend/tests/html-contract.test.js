@@ -63,3 +63,20 @@ test('teacher console shows Russian zones, decisions and terms', () => {
 test('tma opt-out modal has no English penalty jargon', () => {
   assert.ok(!read('tma.html').includes('Zero Downward Penalty'));
 });
+
+test('index: no dark-theme leftovers or dead refs', () => {
+  const h = read('index.html');
+  assert.ok(!h.includes('binding-deep-link-text'));
+  const noScrims = h.replace(/bg-slate-900\/40 backdrop-blur/g, ''); // modal scrims are fine
+  assert.ok(!/\b(bg|text|border)-[a-z]+-(900|950)\/\d+/.test(noScrims));
+  assert.ok(!/\btext-(rose|amber|emerald|indigo)-(300|400)\b/.test(h));
+  assert.ok(!/\btext-slate-400\b/.test(h));
+});
+
+test('tma: fixed dark palette, not Telegram theme vars', () => {
+  const t = read('tma.html');
+  assert.ok(!t.includes('--tg-theme-bg-color'));
+  assert.ok(!t.includes('--tg-theme-text-color'));
+  assert.match(t, /setHeaderColor\(/);
+  assert.match(t, /setBackgroundColor\(/);
+});

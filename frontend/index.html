@@ -572,19 +572,19 @@
         <div class="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
           <div class="text-xs text-slate-500 font-medium">Студентов в группе</div>
           <div class="text-2xl font-bold font-mono text-slate-900 mt-1" id="kpi-total">20</div>
-          <div class="text-xs text-slate-400 mt-1" id="kpi-total-sub">Очный журнал Группы 1</div>
+          <div class="text-xs text-slate-500 mt-1" id="kpi-total-sub">Очный журнал Группы 1</div>
         </div>
 
         <div class="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
           <div class="text-xs text-slate-500 font-medium">Оценка без изменений (Opted-Out)</div>
           <div class="text-2xl font-bold font-mono text-slate-700 mt-1" id="kpi-opted-out">8</div>
-          <div class="text-xs text-slate-400 mt-1" id="kpi-opted-out-sub">Без ИИ-сессии или не завершено</div>
+          <div class="text-xs text-slate-500 mt-1" id="kpi-opted-out-sub">Без ИИ-сессии или не завершено</div>
         </div>
 
         <div class="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
           <div class="text-xs text-slate-500 font-medium">Завершенных сессий ИИ</div>
           <div class="text-2xl font-bold font-mono text-emerald-700 mt-1" id="kpi-completed">12</div>
-          <div class="text-xs text-slate-400 mt-1" id="kpi-completed-sub">Выборка для MAD и медианы</div>
+          <div class="text-xs text-slate-500 mt-1" id="kpi-completed-sub">Выборка для MAD и медианы</div>
         </div>
 
         <div class="bg-white border border-violet-200 bg-violet-50/30 rounded-xl p-4 shadow-xs">
@@ -703,7 +703,7 @@
             <p class="text-xs text-slate-500">Zero-Config RAG & HNSW Индексация (BGE-M3)</p>
           </div>
         </div>
-        <button onclick="closeUploadModal()" class="text-slate-400 hover:text-slate-700 text-lg font-mono cursor-pointer">&times;</button>
+        <button onclick="closeUploadModal()" class="text-slate-500 hover:text-slate-700 text-lg font-mono cursor-pointer">&times;</button>
       </div>
 
       <!-- Drag & Drop Zone -->
@@ -771,7 +771,7 @@
             <p class="text-xs text-slate-500">Вход для 20 студентов и преподавателя</p>
           </div>
         </div>
-        <button onclick="closeLoginModal()" class="text-slate-400 hover:text-slate-700 text-xl font-mono leading-none cursor-pointer">&times;</button>
+        <button onclick="closeLoginModal()" class="text-slate-500 hover:text-slate-700 text-xl font-mono leading-none cursor-pointer">&times;</button>
       </div>
 
       <!-- Quick Demo Presets -->
@@ -834,7 +834,7 @@
             <p class="text-xs text-slate-500">Вход для студентов и жюри хакатона</p>
           </div>
         </div>
-        <button onclick="closeTmaQrModal()" class="text-slate-400 hover:text-slate-700 text-xl font-mono leading-none cursor-pointer">&times;</button>
+        <button onclick="closeTmaQrModal()" class="text-slate-500 hover:text-slate-700 text-xl font-mono leading-none cursor-pointer">&times;</button>
       </div>
 
       <!-- QR Code Container -->
@@ -1497,7 +1497,7 @@
           const cardStatus = document.getElementById('stud-diag-status');
           if (cardStatus) {
             cardStatus.textContent = 'Окно урока закрыто (45 мин истекли)';
-            cardStatus.className = 'text-slate-400 font-semibold';
+            cardStatus.className = 'text-slate-500 font-semibold';
           }
           showToast('Время урока истекло', 'Окно рефлексии автоматически завершено по таймеру (45 минут)', 'slate');
           return;
@@ -1862,7 +1862,7 @@
       const statusEl = document.getElementById('telemetry-status');
       statusEl.innerHTML = `
         <span class="w-2 h-2 rounded-full bg-amber-400"></span>
-        <span class="text-amber-400">Телеметрия ввода: зафиксирована вставка текста (onPaste)</span>
+        <span class="text-amber-800">Телеметрия ввода: зафиксирована вставка текста (onPaste)</span>
       `;
     }
 
@@ -2178,7 +2178,7 @@
             kpiCompletedSub.className = 'text-xs text-amber-700 mt-1 font-medium';
           } else {
             kpiCompletedSub.textContent = 'Выборка для медианы и MAD';
-            kpiCompletedSub.className = 'text-xs text-slate-400 mt-1';
+            kpiCompletedSub.className = 'text-xs text-slate-500 mt-1';
           }
         }
 
@@ -2265,15 +2265,15 @@
 
         const deltaDisplay = s.rectified_delta > 0 
           ? `<span class="text-emerald-700 font-mono font-bold">+${s.rectified_delta.toFixed(1)}</span>` 
-          : `<span class="text-slate-400 font-mono">0.0</span>`;
+          : `<span class="text-slate-500 font-mono">0.0</span>`;
 
         const zDisplay = s.z_score > 0
           ? `<span class="font-mono font-bold text-violet-800">+${s.z_score.toFixed(2)}σ</span>`
-          : `<span class="font-mono text-slate-400">0.00σ</span>`;
+          : `<span class="font-mono text-slate-500">0.00σ</span>`;
 
         const depthDisplay = s.ai_depth_score !== null 
           ? `<span class="font-mono font-semibold text-slate-800">${s.ai_depth_score.toFixed(1)}</span>`
-          : `<span class="text-slate-400 font-mono">—</span>`;
+          : `<span class="text-slate-500 font-mono">—</span>`;
 
         const groupTag = `<span class="ml-1.5 px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-100 text-slate-600 border border-slate-200">${escapeHtml(s.group_id || 'Гр. 1')}</span>`;
 
@@ -2290,7 +2290,7 @@
           <td class="py-3 px-4 text-right space-x-1 whitespace-nowrap">
             ${s.has_report 
               ? `<button onclick="viewReport('${s.student_id}')" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 font-medium transition border border-slate-200 cursor-pointer">Карточка</button>`
-              : `<span class="text-slate-400 text-[11px] mr-1">Без отчета</span>`
+              : `<span class="text-slate-500 text-[11px] mr-1">Без отчета</span>`
             }
             <button onclick="resetStudentById('${s.student_id}')" class="px-2 py-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-mono border border-rose-200 transition cursor-pointer" title="Откатить студента до очной оценки (стереть ИИ-сессию)">↺ Сброс</button>
           </td>
@@ -2574,23 +2574,23 @@
             </div>
             <div class="bg-slate-50 p-2.5 rounded-xl border border-slate-200">
               <div class="text-slate-500">ИИ-глубина (S_depth)</div>
-              <div class="text-lg font-bold font-mono text-slate-400 mt-0.5">—</div>
+              <div class="text-lg font-bold font-mono text-slate-500 mt-0.5">—</div>
             </div>
             <div class="bg-slate-50 p-2.5 rounded-xl border border-slate-200">
               <div class="text-slate-500">Ректификация (Δ⁺)</div>
-              <div class="text-lg font-bold font-mono text-slate-400 mt-0.5">0.0</div>
+              <div class="text-lg font-bold font-mono text-slate-500 mt-0.5">0.0</div>
             </div>
           </div>
 
           <div class="mb-4">
             <div class="flex justify-between text-xs mb-1.5">
               <span class="text-slate-600 font-medium">Распределение SOLO: Данные отсутствуют</span>
-              <span class="font-mono text-slate-400">E[D²] = —</span>
+              <span class="font-mono text-slate-500">E[D²] = —</span>
             </div>
             <div class="w-full h-3 rounded-full overflow-hidden flex bg-slate-100">
               <div style="width: 100%" class="bg-slate-200" title="Нет данных"></div>
             </div>
-            <div class="flex justify-between text-[10px] text-slate-400 mt-1 font-mono">
+            <div class="flex justify-between text-[10px] text-slate-500 mt-1 font-mono">
               <span>p1: —</span>
               <span>p2: —</span>
               <span>p3: — (нет подтвержденных реплик)</span>
@@ -2776,7 +2776,7 @@
                   <span>💬</span>
                   <span id="evidence-transcript-btn-text">Показать полный диалог (ответов: ${transcriptCount})</span>
                 </span>
-                <span id="evidence-transcript-arrow" class="text-slate-400">▼</span>
+                <span id="evidence-transcript-arrow" class="text-slate-500">▼</span>
               </button>
               <div id="evidence-transcript-body" class="hidden p-3 space-y-2.5 max-h-64 overflow-y-auto custom-scroll bg-slate-50/50">
                 ${transcript.map(t => `
@@ -3181,7 +3181,7 @@
           dropZone.addEventListener(eventName, (e) => {
             e.preventDefault();
             e.stopPropagation();
-            dropZone.classList.add('border-violet-500', 'bg-violet-950/20');
+            dropZone.classList.add('border-violet-500', 'bg-violet-50');
           }, false);
         });
 
@@ -3189,7 +3189,7 @@
           dropZone.addEventListener(eventName, (e) => {
             e.preventDefault();
             e.stopPropagation();
-            dropZone.classList.remove('border-violet-500', 'bg-violet-950/20');
+            dropZone.classList.remove('border-violet-500', 'bg-violet-50');
           }, false);
         });
 
@@ -3773,8 +3773,6 @@
         const btnLink = document.getElementById('binding-deep-link-btn');
         if (btnLink) btnLink.href = data.deep_link;
 
-        const deepLinkBox = document.getElementById('binding-deep-link-text');
-        if (deepLinkBox && data.deep_link) deepLinkBox.textContent = `Deep link: ${data.deep_link}`;
 
         startBindingTimer(data.expires_in || 900);
         startBindingStatusPolling(sid);
@@ -3799,7 +3797,7 @@
           clearInterval(qrCountdownTimer);
           if (timerEl) {
             timerEl.textContent = '⚠️ Токен истек';
-            timerEl.className = 'text-xs font-mono text-rose-400 bg-rose-950/40 border border-rose-500/30 px-2.5 py-1 rounded-lg';
+            timerEl.className = 'text-xs font-mono text-rose-800 bg-rose-50 border border-rose-200 px-2.5 py-1 rounded-lg';
           }
           return;
         }

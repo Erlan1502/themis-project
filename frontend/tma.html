@@ -43,8 +43,9 @@
     }
     body {
       font-family: Inter, -apple-system, "Segoe UI", Roboto, sans-serif;
-      background-color: var(--tg-theme-bg-color, #090d16);
-      color: var(--tg-theme-text-color, #f1f5f9);
+      /* Фиксированная тёмная палитра: в светлой теме Telegram переменные --tg-theme-* давали тёмный текст на тёмных пузырях */
+      background-color: #090d16;
+      color: #f1f5f9;
       height: var(--app-height);
       overflow: hidden;
     }
@@ -305,6 +306,14 @@
     if (tg) {
       tg.ready();
       tg.expand();
+      try {
+        if (!tg.isVersionAtLeast || tg.isVersionAtLeast('6.1')) {
+          tg.setHeaderColor('#090d16');
+          tg.setBackgroundColor('#090d16');
+        }
+      } catch (e) {
+        console.debug("Theme colors not supported:", e);
+      }
       try {
         tg.enableClosingConfirmation();
       } catch (e) {
