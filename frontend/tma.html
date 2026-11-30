@@ -1038,6 +1038,7 @@
 
     let tmaAuditStop = null;
     let tmaAuditTextEl = null;
+    let tmaAuditStartedAt = null; // счётчик анализа продолжается, даже если пузырь пересоздан
 
     function tmaEndAuditWait(text) {
       if (tmaAuditStop) { tmaAuditStop(); tmaAuditStop = null; }
@@ -1057,12 +1058,14 @@
           // Один пузырь на весь анализ: повторные опросы его не дублируют
           const bubble = appendMessage('tutor', '');
           tmaAuditTextEl = bubble?.querySelector('.tutor-text') || null;
-          tmaAuditStop = startWaitStatus('audit', tmaAuditTextEl);
+          if (!tmaAuditStartedAt) tmaAuditStartedAt = Date.now();
+          tmaAuditStop = startWaitStatus('audit', tmaAuditTextEl, tmaAuditStartedAt);
         }
         setTimeout(tmaLoadFinalState, 8000);
         return;
       }
       tmaFinalizing = false;
+      tmaAuditStartedAt = null;
       tmaEndAuditWait('Анализ завершён — результат на экране.');
       const r = data && data.result;
       const levelEl = document.getElementById('tma-result-level');
@@ -1080,15 +1083,21 @@
       showCompletionModal();
     }
 
-    async function tmaLoadFinalState() {
+    async function tmaFetchSessionState() {
       try {
         const sid = currentStudentId || 'me';
         const resp = await fetch(`/api/v1/session/active/${sid}?topic_id=${activeTopicId}&course_id=${activeCourseId}`, { headers: tmaHeaders() });
-        const data = await resp.json();
-        if (data.finalized || data.status === 'AUDITING') tmaApplyFinalState(data);
+        if (!resp.ok) return null;
+        return await resp.json();
       } catch (e) {
-        console.debug('Final state load error:', e);
+        console.debug('Session state load error:', e);
+        return null;
       }
+    }
+
+    async function tmaLoadFinalState() {
+      const data = await tmaFetchSessionState();
+      if (data && (data.finalized || data.status === 'AUDITING')) tmaApplyFinalState(data);
     }
 
     async function tmaFinishDialog() {
@@ -1107,8 +1116,17 @@
         if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
         tmaApplyFinalState({ status: 'FINALIZED', result: data.result });
       } catch (e) {
-        tmaEndAuditWait('Анализ прерван.');
-        appendMessage('tutor', `Не удалось завершить диалог: ${escapeHtml(String(e.message || e))}`);
+        // Туннель (cloudflared) рвёт запрос, если анализ дольше ~100 с, а сервер продолжает работу:
+        // сначала спрашиваем сервер, и только если анализ не начался — показываем ошибку
+        const state = await tmaFetchSessionState();
+        if (state && (state.finalized || state.status === 'AUDITING')) {
+          tmaApplyFinalState(state);
+          return;
+        }
+        tmaAuditStartedAt = null;
+        tmaEndAuditWait('Анализ не начался.');
+        appendMessage('tutor', 'Не удалось завершить диалог. Проверьте связь и нажмите «Завершить» ещё раз.');
+        console.error('Finish error:', e);
         if (btn) btn.disabled = false;
       }
     }

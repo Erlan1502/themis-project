@@ -94,3 +94,18 @@ test('index: readable from the last row (no text under 12px) and no English KPI 
 test('tma audit bubble is closed out when the result arrives', () => {
   assert.match(read('tma.html'), /Анализ завершён/);
 });
+
+test('tma finish: a dropped /finish request re-checks the server before reporting failure', () => {
+  const t = read('tma.html');
+  const fn = t.slice(t.indexOf('async function tmaFinishDialog'), t.indexOf('// Модалка завершения'));
+  const c = fn.slice(fn.indexOf('catch'));
+  assert.ok(c.indexOf('tmaFetchSessionState(') !== -1, 'catch must re-check session state');
+  assert.ok(c.indexOf('tmaFetchSessionState(') < c.indexOf('Не удалось завершить'), 're-check happens before the error');
+  assert.match(t, /tmaAuditStartedAt/, 'elapsed time survives a restarted bubble');
+});
+
+test('zone legend stacks to 2 columns on phones', () => {
+  const h = read('index.html');
+  const legend = h.slice(h.indexOf('<!-- Corridor Legend'), h.indexOf('data-zone-label="NORMAL"'));
+  assert.match(legend, /grid-cols-2 sm:grid-cols-4/);
+});
