@@ -8,8 +8,9 @@
   <!-- Telegram WebApp JS SDK -->
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Tailwind и общие хелперы — локально, без CDN -->
+  <script src="/assets/vendor/tailwind-play-3.4.16.js"></script>
+  <script src="/assets/js/themis-ui.js"></script>
   <script>
     tailwind.config = {
       darkMode: 'class',
@@ -30,10 +31,6 @@
     }
   </script>
 
-  <!-- Google Fonts: Inter -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 
   <style>
     :root {
@@ -45,9 +42,10 @@
       user-select: none;
     }
     body {
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-      background-color: var(--tg-theme-bg-color, #090d16);
-      color: var(--tg-theme-text-color, #f1f5f9);
+      font-family: Inter, -apple-system, "Segoe UI", Roboto, sans-serif;
+      /* Фиксированная тёмная палитра: в светлой теме Telegram переменные --tg-theme-* давали тёмный текст на тёмных пузырях */
+      background-color: #090d16;
+      color: #f1f5f9;
       height: var(--app-height);
       overflow: hidden;
     }
@@ -97,7 +95,7 @@
           <div class="text-[10px] text-slate-400 flex items-center space-x-1">
             <span>🛡️ Очная: <strong id="user-in-class-grade" class="text-indigo-300">75.0</strong></span>
             <span class="text-slate-600">•</span>
-            <span class="text-emerald-400">Zero Penalty</span>
+            <span class="text-emerald-400">Оценка не снижается</span>
           </div>
         </div>
       </div>
@@ -184,7 +182,7 @@
         <div class="w-2 h-2 rounded-full bg-indigo-400 typing-dot"></div>
         <div class="w-2 h-2 rounded-full bg-indigo-400 typing-dot"></div>
       </div>
-      <span class="text-xs text-indigo-300/80 font-medium ml-1">Тьютор сверяется с конспектом...</span>
+      <span id="streaming-status" class="text-xs text-indigo-200 font-medium ml-1">Тьютор читает ваш ответ…</span>
     </div>
   </div>
 
@@ -249,7 +247,7 @@
       <p class="text-xs text-slate-300 leading-relaxed">
         Вы можете завершить сессию в любой момент.
         По регламенту <b>Themis Project («Цифровой пандус»)</b> ваша очная оценка 
-        <strong id="opt-out-grade" class="text-indigo-300">75.0</strong> полностью неприкосновенна (Zero Downward Penalty).
+        <strong id="opt-out-grade" class="text-indigo-300">75.0</strong> полностью неприкосновенна: по итогам диалога оценку можно только повысить, но не понизить.
       </p>
       <div class="flex items-center space-x-2 pt-2">
         <button onclick="closeOptOutModal()" class="flex-1 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-xl transition">
@@ -308,6 +306,14 @@
     if (tg) {
       tg.ready();
       tg.expand();
+      try {
+        if (!tg.isVersionAtLeast || tg.isVersionAtLeast('6.1')) {
+          tg.setHeaderColor('#090d16');
+          tg.setBackgroundColor('#090d16');
+        }
+      } catch (e) {
+        console.debug("Theme colors not supported:", e);
+      }
       try {
         tg.enableClosingConfirmation();
       } catch (e) {
@@ -549,6 +555,15 @@
     }
 
     // Добавление реплики в чат
+    // Живой статус ожидания: модель отвечает 30–40 с, анализ — до 1,5 мин
+    function startWaitStatus(kind, el, startedAt = Date.now()) {
+      if (!el) return () => {};
+      const tick = () => { el.textContent = ThemisUI.waitStatusText(kind, (Date.now() - startedAt) / 1000); };
+      tick();
+      const id = setInterval(tick, 1000);
+      return () => clearInterval(id);
+    }
+
     function appendMessage(role, text, meta = {}) {
       const container = document.getElementById('chat-messages');
       if (!container) return;
@@ -839,6 +854,8 @@
       // Показываем скелетон ожидания
       const skeleton = document.getElementById('streaming-skeleton');
       if (skeleton) skeleton.classList.remove('hidden');
+      const stopWait = startWaitStatus('turn', document.getElementById('streaming-status'));
+      const endWait = () => { stopWait(); if (skeleton) skeleton.classList.add('hidden'); };
       scrollToBottom();
 
       const rawInitData = tg?.initData || "";
@@ -867,7 +884,7 @@
         });
 
         if (response.status === 409) {
-          if (skeleton) skeleton.classList.add('hidden');
+          endWait();
           if (studentBubble) studentBubble.remove();
           input.value = text;
           await tmaLoadFinalState();
@@ -877,9 +894,7 @@
           throw new Error(`Server returned status ${response.status}`);
         }
 
-        if (skeleton) skeleton.classList.add('hidden');
-
-        // Создаем контейнер для потокового ответа тьютора
+        // Создаем контейнер для потокового ответа тьютора (скелетон со статусом виден до первого фрагмента)
         const tutorBubble = appendMessage('tutor', '', { turn: estTurn });
         const textContainer = tutorBubble.querySelector('.tutor-text');
         const sourcesContainer = tutorBubble.querySelector('.tutor-sources-container');
@@ -912,6 +927,7 @@
                       scrollToBottom();
                     }
                   } else if (ev.type === 'delta') {
+                    if (!fullReply) endWait();
                     fullReply += ev.text || '';
                     if (textContainer) textContainer.textContent = fullReply;
                     scrollToBottom();
@@ -945,10 +961,10 @@
 
       } catch (err) {
         console.error("Turn stream error:", err);
-        if (skeleton) skeleton.classList.add('hidden');
         appendMessage('tutor', 'Произошла сетевая задержка. Ваши слова зафиксированы. Пожалуйста, продолжайте рассуждение.');
         haptic('warning');
       } finally {
+        endWait();
         isSending = false;
         turnTypingStartTime = Date.now();
       }
@@ -1020,6 +1036,15 @@
       return headers;
     }
 
+    let tmaAuditStop = null;
+    let tmaAuditTextEl = null;
+    let tmaAuditStartedAt = null; // счётчик анализа продолжается, даже если пузырь пересоздан
+
+    function tmaEndAuditWait(text) {
+      if (tmaAuditStop) { tmaAuditStop(); tmaAuditStop = null; }
+      if (tmaAuditTextEl) { tmaAuditTextEl.textContent = text; tmaAuditTextEl = null; }
+    }
+
     function tmaApplyFinalState(data) {
       if (timerInterval) clearInterval(timerInterval);
       const input = document.getElementById('message-input');
@@ -1029,11 +1054,19 @@
       document.getElementById('step3-completed-banner')?.classList.add('hidden');
       if (data && data.status === 'AUDITING') {
         tmaFinalizing = true;
-        appendMessage('tutor', 'Диалог завершён. Анализирую ваши ответы — это может занять до пары минут…');
+        if (!tmaAuditStop) {
+          // Один пузырь на весь анализ: повторные опросы его не дублируют
+          const bubble = appendMessage('tutor', '');
+          tmaAuditTextEl = bubble?.querySelector('.tutor-text') || null;
+          if (!tmaAuditStartedAt) tmaAuditStartedAt = Date.now();
+          tmaAuditStop = startWaitStatus('audit', tmaAuditTextEl, tmaAuditStartedAt);
+        }
         setTimeout(tmaLoadFinalState, 8000);
         return;
       }
       tmaFinalizing = false;
+      tmaAuditStartedAt = null;
+      tmaEndAuditWait('Анализ завершён — результат на экране.');
       const r = data && data.result;
       const levelEl = document.getElementById('tma-result-level');
       const scoreEl = document.getElementById('tma-result-score');
@@ -1050,15 +1083,21 @@
       showCompletionModal();
     }
 
-    async function tmaLoadFinalState() {
+    async function tmaFetchSessionState() {
       try {
         const sid = currentStudentId || 'me';
         const resp = await fetch(`/api/v1/session/active/${sid}?topic_id=${activeTopicId}&course_id=${activeCourseId}`, { headers: tmaHeaders() });
-        const data = await resp.json();
-        if (data.finalized || data.status === 'AUDITING') tmaApplyFinalState(data);
+        if (!resp.ok) return null;
+        return await resp.json();
       } catch (e) {
-        console.debug('Final state load error:', e);
+        console.debug('Session state load error:', e);
+        return null;
       }
+    }
+
+    async function tmaLoadFinalState() {
+      const data = await tmaFetchSessionState();
+      if (data && (data.finalized || data.status === 'AUDITING')) tmaApplyFinalState(data);
     }
 
     async function tmaFinishDialog() {
@@ -1077,7 +1116,17 @@
         if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
         tmaApplyFinalState({ status: 'FINALIZED', result: data.result });
       } catch (e) {
-        appendMessage('tutor', `Не удалось завершить диалог: ${escapeHtml(String(e.message || e))}`);
+        // Туннель (cloudflared) рвёт запрос, если анализ дольше ~100 с, а сервер продолжает работу:
+        // сначала спрашиваем сервер, и только если анализ не начался — показываем ошибку
+        const state = await tmaFetchSessionState();
+        if (state && (state.finalized || state.status === 'AUDITING')) {
+          tmaApplyFinalState(state);
+          return;
+        }
+        tmaAuditStartedAt = null;
+        tmaEndAuditWait('Анализ не начался.');
+        appendMessage('tutor', 'Не удалось завершить диалог. Проверьте связь и нажмите «Завершить» ещё раз.');
+        console.error('Finish error:', e);
         if (btn) btn.disabled = false;
       }
     }
