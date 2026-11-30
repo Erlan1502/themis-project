@@ -4,14 +4,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Themis Project :: Цифровой пандус и аудит академической недооцененности</title>
-  <!-- Tailwind CSS -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Chart.js -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <!-- Google Fonts -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <!-- Всё локально: демо должно работать без интернета -->
+  <script src="/assets/vendor/tailwind-play-3.4.16.js"></script>
+  <script src="/assets/vendor/chart-4.4.7.umd.js"></script>
+  <script src="/assets/vendor/qrcode-generator-1.4.4.js"></script>
+  <script src="/assets/js/themis-ui.js"></script>
 
   <script>
     tailwind.config = {
@@ -19,8 +16,8 @@
       theme: {
         extend: {
           fontFamily: {
-            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace'],
+            sans: ['Inter', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Consolas', 'monospace'],
           },
           colors: {
             brand: {
@@ -39,12 +36,12 @@
     }
   </script>
   <style>
-    body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
+    body { font-family: Inter, -apple-system, "Segoe UI", Roboto, sans-serif; }
     /* v2.1: инструменты демо и управления группой не показываются студенту */
     body[data-role="student"] .teacher-only,
     body[data-role="guest"] .teacher-only { display: none !important; }
     button:disabled, textarea:disabled { opacity: .55; cursor: not-allowed !important; }
-    .code-font { font-family: 'JetBrains Mono', monospace; }
+    .code-font { font-family: "JetBrains Mono", Consolas, monospace; }
     .custom-scrollbar::-webkit-scrollbar {
       width: 6px;
     }
@@ -3287,6 +3284,19 @@
     // =================================================================
     // TELEGRAM MINI APP (TMA) MODAL FUNCTIONS (ШАГ 6)
     // =================================================================
+    // QR рисуется в браузере (qrcode-generator), без внешних сервисов — работает офлайн
+    function qrDataUrl(text) {
+      try {
+        const qr = qrcode(0, 'M');
+        qr.addData(text);
+        qr.make();
+        return qr.createDataURL(6, 8);
+      } catch (e) {
+        console.error('QR render error:', e);
+        return '';
+      }
+    }
+
     async function openTmaQrModal() {
       const modal = document.getElementById('modal-tma-qr');
       if (!modal) return;
@@ -3296,7 +3306,6 @@
       const currentWeek = activeTopicId || 'week_09_deep_learning';
       let botUsername = 'ThemisExamBot';
       let directUrl = `https://t.me/${botUsername}?start=pai_${currentWeek}`;
-      let qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=${encodeURIComponent(directUrl)}&bgcolor=ffffff&color=1e1b4b&margin=8`;
 
       try {
         const res = await fetch(`/api/v1/auth/telegram-qr?student_id=${encodeURIComponent(sid)}`);
@@ -3304,7 +3313,6 @@
           const data = await res.json();
           if (data.bot_username) botUsername = data.bot_username;
           if (data.deep_link) directUrl = data.deep_link;
-          if (data.qr_code_url) qrUrl = data.qr_code_url;
         }
       } catch (e) {
         console.debug('Could not fetch dynamic telegram-qr:', e);
@@ -3315,7 +3323,7 @@
 
       const qrImg = document.getElementById('tma-qr-img');
       if (qrImg) {
-        qrImg.src = qrUrl;
+        qrImg.src = qrDataUrl(directUrl);
       }
     }
 
@@ -3710,7 +3718,7 @@
         if (qrContainer) qrContainer.classList.remove('hidden');
 
         const qrImg = document.getElementById('binding-qr-img');
-        if (qrImg) qrImg.src = data.qr_code_url || `https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=${encodeURIComponent(data.deep_link)}`;
+        if (qrImg && data.deep_link) qrImg.src = qrDataUrl(data.deep_link);
 
         const btnLink = document.getElementById('binding-deep-link-btn');
         if (btnLink) btnLink.href = data.deep_link;

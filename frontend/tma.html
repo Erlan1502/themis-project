@@ -8,8 +8,9 @@
   <!-- Telegram WebApp JS SDK -->
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Tailwind и общие хелперы — локально, без CDN -->
+  <script src="/assets/vendor/tailwind-play-3.4.16.js"></script>
+  <script src="/assets/js/themis-ui.js"></script>
   <script>
     tailwind.config = {
       darkMode: 'class',
@@ -30,10 +31,6 @@
     }
   </script>
 
-  <!-- Google Fonts: Inter -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 
   <style>
     :root {
@@ -45,7 +42,7 @@
       user-select: none;
     }
     body {
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      font-family: Inter, -apple-system, "Segoe UI", Roboto, sans-serif;
       background-color: var(--tg-theme-bg-color, #090d16);
       color: var(--tg-theme-text-color, #f1f5f9);
       height: var(--app-height);
