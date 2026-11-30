@@ -181,7 +181,7 @@
         <div class="w-2 h-2 rounded-full bg-indigo-400 typing-dot"></div>
         <div class="w-2 h-2 rounded-full bg-indigo-400 typing-dot"></div>
       </div>
-      <span class="text-xs text-indigo-300/80 font-medium ml-1">Тьютор сверяется с конспектом...</span>
+      <span id="streaming-status" class="text-xs text-indigo-200 font-medium ml-1">Тьютор читает ваш ответ…</span>
     </div>
   </div>
 
@@ -546,6 +546,15 @@
     }
 
     // Добавление реплики в чат
+    // Живой статус ожидания: модель отвечает 30–40 с, анализ — до 1,5 мин
+    function startWaitStatus(kind, el, startedAt = Date.now()) {
+      if (!el) return () => {};
+      const tick = () => { el.textContent = ThemisUI.waitStatusText(kind, (Date.now() - startedAt) / 1000); };
+      tick();
+      const id = setInterval(tick, 1000);
+      return () => clearInterval(id);
+    }
+
     function appendMessage(role, text, meta = {}) {
       const container = document.getElementById('chat-messages');
       if (!container) return;
@@ -836,6 +845,8 @@
       // Показываем скелетон ожидания
       const skeleton = document.getElementById('streaming-skeleton');
       if (skeleton) skeleton.classList.remove('hidden');
+      const stopWait = startWaitStatus('turn', document.getElementById('streaming-status'));
+      const endWait = () => { stopWait(); if (skeleton) skeleton.classList.add('hidden'); };
       scrollToBottom();
 
       const rawInitData = tg?.initData || "";
@@ -864,7 +875,7 @@
         });
 
         if (response.status === 409) {
-          if (skeleton) skeleton.classList.add('hidden');
+          endWait();
           if (studentBubble) studentBubble.remove();
           input.value = text;
           await tmaLoadFinalState();
@@ -874,9 +885,7 @@
           throw new Error(`Server returned status ${response.status}`);
         }
 
-        if (skeleton) skeleton.classList.add('hidden');
-
-        // Создаем контейнер для потокового ответа тьютора
+        // Создаем контейнер для потокового ответа тьютора (скелетон со статусом виден до первого фрагмента)
         const tutorBubble = appendMessage('tutor', '', { turn: estTurn });
         const textContainer = tutorBubble.querySelector('.tutor-text');
         const sourcesContainer = tutorBubble.querySelector('.tutor-sources-container');
@@ -909,6 +918,7 @@
                       scrollToBottom();
                     }
                   } else if (ev.type === 'delta') {
+                    if (!fullReply) endWait();
                     fullReply += ev.text || '';
                     if (textContainer) textContainer.textContent = fullReply;
                     scrollToBottom();
@@ -942,10 +952,10 @@
 
       } catch (err) {
         console.error("Turn stream error:", err);
-        if (skeleton) skeleton.classList.add('hidden');
         appendMessage('tutor', 'Произошла сетевая задержка. Ваши слова зафиксированы. Пожалуйста, продолжайте рассуждение.');
         haptic('warning');
       } finally {
+        endWait();
         isSending = false;
         turnTypingStartTime = Date.now();
       }
@@ -1017,6 +1027,8 @@
       return headers;
     }
 
+    let tmaAuditStop = null;
+
     function tmaApplyFinalState(data) {
       if (timerInterval) clearInterval(timerInterval);
       const input = document.getElementById('message-input');
@@ -1026,11 +1038,16 @@
       document.getElementById('step3-completed-banner')?.classList.add('hidden');
       if (data && data.status === 'AUDITING') {
         tmaFinalizing = true;
-        appendMessage('tutor', 'Диалог завершён. Анализирую ваши ответы — это может занять до пары минут…');
+        if (!tmaAuditStop) {
+          // Один пузырь на весь анализ: повторные опросы его не дублируют
+          const bubble = appendMessage('tutor', '');
+          tmaAuditStop = startWaitStatus('audit', bubble?.querySelector('.tutor-text'));
+        }
         setTimeout(tmaLoadFinalState, 8000);
         return;
       }
       tmaFinalizing = false;
+      if (tmaAuditStop) { tmaAuditStop(); tmaAuditStop = null; }
       const r = data && data.result;
       const levelEl = document.getElementById('tma-result-level');
       const scoreEl = document.getElementById('tma-result-score');
@@ -1074,6 +1091,7 @@
         if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
         tmaApplyFinalState({ status: 'FINALIZED', result: data.result });
       } catch (e) {
+        if (tmaAuditStop) { tmaAuditStop(); tmaAuditStop = null; }
         appendMessage('tutor', `Не удалось завершить диалог: ${escapeHtml(String(e.message || e))}`);
         if (btn) btn.disabled = false;
       }

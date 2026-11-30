@@ -31,3 +31,19 @@ test('health badge sits outside the guest-hidden quick actions', () => {
   const h = read('index.html');
   assert.ok(h.indexOf('id="system-health-indicator"') < h.indexOf('id="header-quick-actions"'));
 });
+
+test('both pages drive live waiting statuses from ThemisUI', () => {
+  for (const f of ['index.html', 'tma.html']) {
+    const h = read(f);
+    assert.match(h, /function startWaitStatus\(/, f);
+    assert.match(h, /startWaitStatus\('turn'/, f);
+    assert.match(h, /startWaitStatus\('audit'/, f);
+    assert.match(h, /ThemisUI\.waitStatusText\(/, f);
+  }
+  assert.ok(!read('tma.html').includes('Тьютор сверяется с конспектом...'));
+  assert.ok(!read('index.html').includes('Думает...'));
+});
+
+test('tma audit status is not re-appended on every poll', () => {
+  assert.ok(!read('tma.html').includes("appendMessage('tutor', 'Диалог завершён. Анализирую ваши ответы"));
+});

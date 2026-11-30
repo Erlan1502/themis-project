@@ -404,7 +404,8 @@
               </div>
               <div id="dialogue-auditing-bar" class="hidden px-4 py-3 bg-slate-50 border-t border-slate-200 text-xs text-slate-700 flex items-center space-x-2">
                 <span class="inline-block w-2 h-2 rounded-full bg-[#2b3a8c] animate-pulse"></span>
-                <span>Диалог завершён. Тьютор анализирует ваши ответы — обычно это занимает до пары минут…</span>
+                <span>Диалог завершён.</span>
+                <span id="dialogue-auditing-status" class="font-medium text-slate-800">Анализируем ответы по шкале SOLO — до 1,5 мин</span>
               </div>
               <div id="dialogue-result-panel" class="hidden px-4 py-4 bg-white border-t border-slate-200 text-sm"></div>
 
@@ -1594,6 +1595,22 @@
       panel.classList.remove('hidden');
     }
 
+    // Живой статус ожидания: модель отвечает 30–40 с, анализ — до 1,5 мин
+    function startWaitStatus(kind, el, startedAt = Date.now()) {
+      if (!el) return () => {};
+      const tick = () => { el.textContent = ThemisUI.waitStatusText(kind, (Date.now() - startedAt) / 1000); };
+      tick();
+      const id = setInterval(tick, 1000);
+      return () => clearInterval(id);
+    }
+
+    // Анализ переживает повторные applySessionState (опрос каждые 8 с): таймер не сбрасывается
+    let auditWait = { sessionId: null, stop: null };
+    function stopAuditWait() {
+      if (auditWait.stop) auditWait.stop();
+      auditWait = { sessionId: null, stop: null };
+    }
+
     function applySessionState(data) {
       const badge = document.getElementById('badge-confidence');
       const stepIndicator = document.getElementById('chat-step-indicator');
@@ -1606,11 +1623,16 @@
       [finishBar, auditBar, resultPanel].forEach(el => el && el.classList.add('hidden'));
 
       const status = data ? data.status : 'OPTED_OUT';
+      if (status !== 'AUDITING') stopAuditWait();
       const setBadge = (text, cls) => { if (badge) { badge.textContent = text; badge.className = `px-2.5 py-0.5 rounded-full text-xs font-semibold border ${cls}`; } };
 
       if (status === 'AUDITING') {
         setBadge(`Ответов: ${n} • Анализ`, 'bg-slate-100 text-slate-700 border-slate-300');
         if (auditBar) auditBar.classList.remove('hidden');
+        if (!auditWait.stop || auditWait.sessionId !== currentSessionId) {
+          stopAuditWait();
+          auditWait = { sessionId: currentSessionId, stop: startWaitStatus('audit', document.getElementById('dialogue-auditing-status')) };
+        }
         setInputEnabled(false, 'Диалог завершён. Идёт анализ ответов…');
         setStudentStatus('Анализ ответов…', 'amber');
         if (stepIndicator) stepIndicator.textContent = `Ответов: ${n}`;
@@ -1889,7 +1911,7 @@
 
       const sendBtn = document.getElementById('btn-send-message');
       sendBtn.disabled = true;
-      sendBtn.innerHTML = '<span>Думает...</span>';
+      sendBtn.innerHTML = '<span>Ждём ответ…</span>';
 
       // Assistant message placeholder for SSE streaming
       const container = document.getElementById('chat-messages');
@@ -1903,7 +1925,8 @@
         <div class="max-w-xl flex-1">
           <div class="rag-sources-box hidden mb-2.5 p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs"></div>
           <div class="chat-bubble-text bg-slate-100 border border-slate-200/60 rounded-2xl rounded-tl-sm p-3.5 text-sm leading-relaxed text-slate-800">
-            <span class="inline-block w-2 h-4 bg-[#2b3a8c] animate-pulse"></span>
+            <span class="inline-block w-2 h-4 bg-[#2b3a8c] animate-pulse align-middle"></span>
+            <span class="wait-status ml-2 text-xs text-slate-600 align-middle">Тьютор читает ваш ответ…</span>
           </div>
         </div>
       `;
@@ -1913,6 +1936,7 @@
       const avatarIcon = assistantMsgDiv.querySelector('.ai-avatar-icon');
       const sourcesBox = assistantMsgDiv.querySelector('.rag-sources-box');
       const bubbleText = assistantMsgDiv.querySelector('.chat-bubble-text');
+      const stopWait = startWaitStatus('turn', assistantMsgDiv.querySelector('.wait-status'));
 
       let accumulatedText = '';
       let receivedSources = [];
@@ -1990,6 +2014,7 @@
               // 2. Delta streaming chunks
               else if (event.type === 'delta') {
                 if (accumulatedText === '') {
+                  stopWait();
                   bubbleText.textContent = '';
                 }
                 accumulatedText += event.text;
@@ -2050,6 +2075,7 @@
         `;
         showToast('Ошибка сети', 'Не удалось связаться с сервером. Черновик сохранён в поле ввода.', 'red');
       } finally {
+        stopWait();
         sendBtn.disabled = false;
         sendBtn.innerHTML = '<span>Отправить</span>';
       }
