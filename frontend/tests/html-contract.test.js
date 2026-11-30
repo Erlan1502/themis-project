@@ -27,9 +27,12 @@ test('old offline/Live labels are gone; badge uses describeLlmMode', () => {
   assert.ok(!/id="system-health-indicator"[^>]*\bhidden sm:flex/.test(h)); // visible on all widths
 });
 
-test('health badge sits outside the guest-hidden quick actions', () => {
+test('health badge has its own strip inside the sticky header, after the crowded top row', () => {
   const h = read('index.html');
-  assert.ok(h.indexOf('id="system-health-indicator"') < h.indexOf('id="header-quick-actions"'));
+  const badge = h.indexOf('id="system-health-indicator"');
+  assert.ok(badge > h.indexOf('id="header-quick-actions"'), 'not in the top row');
+  assert.ok(badge < h.indexOf('</header>'), 'still part of the sticky header');
+  assert.ok(!h.includes('id="health-label-short"'), 'full copy always shown');
 });
 
 test('both pages drive live waiting statuses from ThemisUI', () => {
@@ -60,8 +63,8 @@ test('teacher console shows Russian zones, decisions and terms', () => {
   assert.match(h, /non_credit_notice/);
 });
 
-test('tma opt-out modal has no English penalty jargon', () => {
-  assert.ok(!read('tma.html').includes('Zero Downward Penalty'));
+test('tma has no English penalty jargon', () => {
+  assert.ok(!/Zero( Downward)? Penalty/.test(read('tma.html')));
 });
 
 test('index: no dark-theme leftovers or dead refs', () => {
@@ -79,4 +82,15 @@ test('tma: fixed dark palette, not Telegram theme vars', () => {
   assert.ok(!t.includes('--tg-theme-text-color'));
   assert.match(t, /setHeaderColor\(/);
   assert.match(t, /setBackgroundColor\(/);
+});
+
+test('index: readable from the last row (no text under 12px) and no English KPI codes', () => {
+  const h = read('index.html');
+  assert.ok(!/text-\[(10|11)px\]/.test(h), 'text-[10px]/[11px] left');
+  assert.ok(!h.includes('(Opted-Out)'));
+  assert.ok(!h.includes('(Purple)'));
+});
+
+test('tma audit bubble is closed out when the result arrives', () => {
+  assert.match(read('tma.html'), /Анализ завершён/);
 });

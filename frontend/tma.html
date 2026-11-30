@@ -95,7 +95,7 @@
           <div class="text-[10px] text-slate-400 flex items-center space-x-1">
             <span>🛡️ Очная: <strong id="user-in-class-grade" class="text-indigo-300">75.0</strong></span>
             <span class="text-slate-600">•</span>
-            <span class="text-emerald-400">Zero Penalty</span>
+            <span class="text-emerald-400">Оценка не снижается</span>
           </div>
         </div>
       </div>
@@ -1037,6 +1037,12 @@
     }
 
     let tmaAuditStop = null;
+    let tmaAuditTextEl = null;
+
+    function tmaEndAuditWait(text) {
+      if (tmaAuditStop) { tmaAuditStop(); tmaAuditStop = null; }
+      if (tmaAuditTextEl) { tmaAuditTextEl.textContent = text; tmaAuditTextEl = null; }
+    }
 
     function tmaApplyFinalState(data) {
       if (timerInterval) clearInterval(timerInterval);
@@ -1050,13 +1056,14 @@
         if (!tmaAuditStop) {
           // Один пузырь на весь анализ: повторные опросы его не дублируют
           const bubble = appendMessage('tutor', '');
-          tmaAuditStop = startWaitStatus('audit', bubble?.querySelector('.tutor-text'));
+          tmaAuditTextEl = bubble?.querySelector('.tutor-text') || null;
+          tmaAuditStop = startWaitStatus('audit', tmaAuditTextEl);
         }
         setTimeout(tmaLoadFinalState, 8000);
         return;
       }
       tmaFinalizing = false;
-      if (tmaAuditStop) { tmaAuditStop(); tmaAuditStop = null; }
+      tmaEndAuditWait('Анализ завершён — результат на экране.');
       const r = data && data.result;
       const levelEl = document.getElementById('tma-result-level');
       const scoreEl = document.getElementById('tma-result-score');
@@ -1100,7 +1107,7 @@
         if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
         tmaApplyFinalState({ status: 'FINALIZED', result: data.result });
       } catch (e) {
-        if (tmaAuditStop) { tmaAuditStop(); tmaAuditStop = null; }
+        tmaEndAuditWait('Анализ прерван.');
         appendMessage('tutor', `Не удалось завершить диалог: ${escapeHtml(String(e.message || e))}`);
         if (btn) btn.disabled = false;
       }
