@@ -47,3 +47,19 @@ test('both pages drive live waiting statuses from ThemisUI', () => {
 test('tma audit status is not re-appended on every poll', () => {
   assert.ok(!read('tma.html').includes("appendMessage('tutor', 'Диалог завершён. Анализирую ваши ответы"));
 });
+
+test('teacher console shows Russian zones, decisions and terms', () => {
+  const h = read('index.html');
+  for (const s of ['>NORMAL<', '>WATCHLIST<', '>AUDIT TRIGGER<', '>HIGH DISCREPANCY<',
+    '🟣 HIGH DISCREPANCY', '🟡 WATCHLIST', '🟢 NORMAL', '(Zero Downward Penalty)', 'Zero Downward Penalty.']) {
+    assert.ok(!h.includes(s), `still visible: ${s}`);
+  }
+  assert.match(h, /ThemisUI\.zoneLabel\(/);
+  assert.match(h, /ThemisUI\.decisionLabel\(/);
+  assert.match(h, /ThemisUI\.TERMS\.nonCredit/);
+  assert.match(h, /non_credit_notice/);
+});
+
+test('tma opt-out modal has no English penalty jargon', () => {
+  assert.ok(!read('tma.html').includes('Zero Downward Penalty'));
+});

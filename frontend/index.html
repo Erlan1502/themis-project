@@ -232,7 +232,7 @@
           Для доступа к цифровому пандусу и привязке Telegram выполните вход
         </h3>
         <p class="text-xs text-slate-500 mt-1.5 max-w-md mx-auto leading-relaxed">
-          Сократический тьютор и персональный QR-код привязки доступны авторизованным студентам группы ИИ-201 для психометрической защиты вашей оценки (Zero Downward Penalty).
+          Сократический тьютор и персональный QR-код привязки доступны авторизованным студентам группы ИИ-201 для психометрической защиты вашей оценки: <span class="cursor-help underline decoration-dotted" data-term="zeroDownward">оценка не снижается</span>.
         </p>
 
         <div class="bg-slate-50 border border-slate-200 rounded-xl p-4 my-4 text-xs text-slate-600 leading-relaxed text-center">
@@ -367,16 +367,16 @@
                   </div>
                 </div>
 
-                <!-- Badges on right: Oral grade, Zero Downward Penalty, Confidence -->
+                <!-- Badges on right: Oral grade, «оценка не снижается», Confidence -->
                 <div class="flex items-center space-x-2 flex-wrap gap-1.5">
                   <span class="text-xs font-mono font-medium bg-teal-50 text-teal-800 border border-teal-200 px-2.5 py-0.5 rounded">
                     Очная оценка: <strong id="chat-header-oral-grade">70.0</strong>
                   </span>
-                  <span class="text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 rounded">
-                    Оценка не снизится
+                  <span class="text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 rounded cursor-help" data-term="zeroDownward">
+                    Оценка не снижается ⓘ
                   </span>
                   <span id="badge-confidence" class="px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-slate-100 text-slate-700 border border-slate-200">
-                    Шаг 0/3 (NO_SIGNAL)
+                    Шаг 0/3
                   </span>
                 </div>
               </div>
@@ -618,22 +618,22 @@
           <!-- Corridor Legend & Thresholds -->
           <div class="grid grid-cols-4 gap-2 pt-4 mt-2 border-t border-slate-100 text-center text-xs">
             <div class="p-2 rounded-lg bg-emerald-50 border border-emerald-200">
-              <div class="text-emerald-800 font-semibold">NORMAL</div>
+              <div class="text-emerald-800 font-semibold cursor-help" data-zone-label="NORMAL">В норме <span aria-hidden="true">ⓘ</span></div>
               <div class="text-slate-500 text-[11px]">&lt; +1.0σ (<span id="th-1s">8.13</span>)</div>
               <div class="font-mono text-slate-800 mt-1 font-bold" id="cnt-green">9 студ.</div>
             </div>
             <div class="p-2 rounded-lg bg-amber-50 border border-amber-200">
-              <div class="text-amber-800 font-semibold">WATCHLIST</div>
+              <div class="text-amber-800 font-semibold cursor-help" data-zone-label="WATCHLIST">Под наблюдением <span aria-hidden="true">ⓘ</span></div>
               <div class="text-slate-500 text-[11px]">+1σ .. +2σ (<span id="th-2s">13.77</span>)</div>
               <div class="font-mono text-slate-800 mt-1 font-bold" id="cnt-yellow">2 студ.</div>
             </div>
             <div class="p-2 rounded-lg bg-rose-50 border border-rose-200">
-              <div class="text-rose-800 font-semibold">AUDIT TRIGGER</div>
+              <div class="text-rose-800 font-semibold cursor-help" data-zone-label="AUDIT_TRIGGER">Нужна проверка <span aria-hidden="true">ⓘ</span></div>
               <div class="text-slate-500 text-[11px]">+2σ .. +3σ (<span id="th-3s">19.40</span>)</div>
               <div class="font-mono text-slate-800 mt-1 font-bold" id="cnt-red">0 студ.</div>
             </div>
             <div class="p-2 rounded-lg bg-violet-50 border border-violet-200">
-              <div class="text-violet-800 font-semibold">HIGH DISCREPANCY</div>
+              <div class="text-violet-800 font-semibold cursor-help" data-zone-label="HIGH_DISCREPANCY">Сильное расхождение <span aria-hidden="true">ⓘ</span></div>
               <div class="text-slate-500 text-[11px]">≥ +3.0σ (≥ <span id="th-3s-purple">19.40</span>)</div>
               <div class="font-mono text-violet-900 mt-1 font-bold" id="cnt-purple">1 студ.</div>
             </div>
@@ -1090,6 +1090,7 @@
     document.addEventListener('DOMContentLoaded', async () => {
       updateAuthUI();
       updateModeUI();
+      applyRussianLabels();
       checkSystemHealth();
       setInterval(checkSystemHealth, 30000); // модель может упасть посреди демо
       await initAuth();
@@ -1326,7 +1327,7 @@
       // 4. Сбрасываем бейдж и статус в светлой теме
       const badge = document.getElementById('badge-confidence');
       if (badge) {
-        badge.textContent = 'Шаг 0/3 (NO_SIGNAL)';
+        badge.textContent = 'Шаг 0/3';
         badge.className = 'px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-slate-100 text-slate-700 border border-slate-200';
       }
       const cardStatus = document.getElementById('stud-diag-status');
@@ -2245,14 +2246,15 @@
         };
 
         let badgeHtml = '';
-        if (s.zone === 'HIGH_DISCREPANCY') {
-          badgeHtml = '<span class="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-violet-50 text-violet-800 border border-violet-200">🟣 HIGH DISCREPANCY</span>';
-        } else if (s.zone === 'AUDIT_TRIGGER') {
-          badgeHtml = '<span class="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-rose-50 text-rose-800 border border-rose-200">🔴 AUDIT TRIGGER</span>';
-        } else if (s.zone === 'WATCHLIST') {
-          badgeHtml = '<span class="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-amber-50 text-amber-800 border border-amber-200">🟡 WATCHLIST</span>';
-        } else if (s.zone === 'NORMAL') {
-          badgeHtml = '<span class="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">🟢 NORMAL</span>';
+        const ZONE_BADGE_CLS = {
+          HIGH_DISCREPANCY: 'bg-violet-50 text-violet-800 border-violet-200',
+          AUDIT_TRIGGER: 'bg-rose-50 text-rose-800 border-rose-200',
+          WATCHLIST: 'bg-amber-50 text-amber-800 border-amber-200',
+          NORMAL: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+        };
+        if (ZONE_BADGE_CLS[s.zone]) {
+          const z = ThemisUI.zoneLabel(s.zone);
+          badgeHtml = `<span class="px-2 py-0.5 rounded-full text-xs font-semibold border cursor-help ${ZONE_BADGE_CLS[s.zone]}" title="${escapeHtml(z.hint)}">${z.icon} ${escapeHtml(z.label)}</span>`;
         } else if (s.session_status === 'AUDITING') {
           badgeHtml = '<span class="px-2 py-0.5 rounded-full text-[11px] font-mono text-slate-700 bg-slate-100 border border-slate-300">⏳ АНАЛИЗ</span>';
         } else if ((s.turns_count || 0) > 0 && s.session_status !== 'OPTED_OUT') {
@@ -2478,7 +2480,7 @@
                       `Очная оценка: ${s.in_class_grade.toFixed(1)}`,
                       `ИИ-глубина: ${s.ai_depth_score != null ? s.ai_depth_score.toFixed(1) : '—'}`,
                       `Ректификация Δ⁺: +${s.rectified_delta.toFixed(1)} (Z = +${s.z_score.toFixed(2)}σ)`,
-                      `Зона: ${s.zone}`,
+                      `Зона: ${ThemisUI.zoneLabel(s.zone).label}`,
                       `👉 Кликните для открытия карточки аудита`
                     ];
                   }
@@ -2690,8 +2692,9 @@
         if (report.solo_analysis?.socratic_initiative) {
           ctxBadges.push('<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">Сам поставил исследовательский вопрос</span>');
         }
+        ctxBadges.push(`<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-300 cursor-help" title="${escapeHtml(report.non_credit_notice || ThemisUI.TERMS.nonCredit.hint)}">${ThemisUI.TERMS.nonCredit.label} ⓘ</span>`);
         if (report.teacher_decision) {
-          ctxBadges.push(`<span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200" title="${escapeHtml(report.teacher_decision)}">Решение принято</span>`);
+          ctxBadges.push(`<span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200" title="${escapeHtml(report.teacher_decision)}">${escapeHtml(ThemisUI.decisionLabel(report.teacher_decision))}</span>`);
         }
         const gOrig = report.g_prof_original;
         const gradeNote = (gOrig != null && Math.abs(gOrig - report.in_class_grade) > 0.05)
@@ -2801,6 +2804,7 @@
               <span class="text-lg">${themeIcon}</span>
               <div>
                 <h3 class="text-sm font-bold text-slate-900 uppercase tracking-wider">ДОКАЗАТЕЛЬНАЯ КАРТОЧКА АУДИТА</h3>
+                <p class="text-xs font-semibold text-slate-800 cursor-help" title="${escapeHtml(ThemisUI.zoneLabel(report.zone).hint)}">Зона: ${escapeHtml(ThemisUI.zoneLabel(report.zone).label)} <span aria-hidden="true">ⓘ</span></p>
                 <p class="text-xs text-violet-700 font-mono">${escapeHtml(student.display_name)} (${report.student_id})</p>
               </div>
             </div>
@@ -2975,6 +2979,19 @@
       ind.title = `${info.label}. ${info.title}`;
     }
 
+    // Подписи зон и терминов берутся из ThemisUI, подсказки — в title (ⓘ для тач-экранов)
+    function applyRussianLabels() {
+      document.querySelectorAll('[data-zone-label]').forEach(el => {
+        const z = ThemisUI.zoneLabel(el.dataset.zoneLabel);
+        el.firstChild.textContent = z.label + ' ';
+        el.title = z.hint;
+      });
+      document.querySelectorAll('[data-term]').forEach(el => {
+        const t = ThemisUI.TERMS[el.dataset.term];
+        if (t) el.title = t.hint;
+      });
+    }
+
     async function checkSystemHealth() {
       let info;
       try {
@@ -3004,7 +3021,7 @@
         if (promptVal === null) return;
         newGrade = parseFloat(promptVal);
         if (isNaN(newGrade) || newGrade < student.in_class_grade) {
-          showToast('Ошибка валидации', `Новый балл (${newGrade}) не может быть ниже очной оценки (${student.in_class_grade.toFixed(1)})! Zero Downward Penalty.`, 'red');
+          showToast('Ошибка валидации', `Новый балл (${newGrade}) не может быть ниже очной оценки (${student.in_class_grade.toFixed(1)}). ${ThemisUI.TERMS.zeroDownward.hint}`, 'red');
           return;
         }
         if (student.ai_depth_score != null && newGrade > student.ai_depth_score + 1e-9) {
