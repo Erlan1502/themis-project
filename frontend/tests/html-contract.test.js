@@ -18,3 +18,16 @@ test('both pages load ThemisUI', () => {
     assert.match(read(f), /src="\/assets\/js\/themis-ui\.js"/);
   }
 });
+
+test('old offline/Live labels are gone; badge uses describeLlmMode', () => {
+  const h = read('index.html');
+  assert.ok(!h.includes('Детерминированный оффлайн'));
+  assert.ok(!h.includes('Gemini Live API'));
+  assert.match(h, /ThemisUI\.describeLlmMode\(/);
+  assert.ok(!/id="system-health-indicator"[^>]*\bhidden sm:flex/.test(h)); // visible on all widths
+});
+
+test('health badge sits outside the guest-hidden quick actions', () => {
+  const h = read('index.html');
+  assert.ok(h.indexOf('id="system-health-indicator"') < h.indexOf('id="header-quick-actions"'));
+});

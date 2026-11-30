@@ -97,6 +97,13 @@
           </button>
         </div>
 
+        <!-- Режим языковой модели: виден всем, включая гостей и жюри -->
+        <div id="system-health-indicator" class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-sm bg-slate-50 border border-slate-200 text-slate-700 transition-colors duration-200" title="Проверяем состояние модели…">
+          <span id="health-dot" class="w-2 h-2 rounded-full bg-slate-400 shrink-0"></span>
+          <span id="health-label-short" class="font-semibold lg:hidden">Модель…</span>
+          <span id="health-label" class="font-semibold hidden lg:inline">Проверяем модель…</span>
+        </div>
+
         <!-- User Auth State Widget -->
         <div id="auth-header-widget" class="flex items-center space-x-2">
           <button id="btn-open-login" onclick="openLoginModal()" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 shadow-2xs transition flex items-center space-x-1.5 cursor-pointer">
@@ -119,12 +126,6 @@
 
         <!-- Quick Demo Action Buttons (Hidden for Guests) -->
         <div id="header-quick-actions" class="hidden items-center space-x-1.5">
-          <!-- System Health / LLM Mode Indicator -->
-          <div id="system-health-indicator" class="hidden sm:flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono bg-emerald-50 border border-emerald-200 text-emerald-800 transition-colors duration-200" title="Статус движка Themis">
-            <span id="health-dot" class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-            <span id="health-label" class="text-emerald-800 font-semibold">Live API</span>
-          </div>
-
           <button id="btn-header-tma" onclick="openTmaQrModal()" class="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 shadow-2xs transition flex items-center space-x-1 cursor-pointer" title="Telegram Mini App">
             <span>📱</span>
             <span>TMA</span>
@@ -1089,6 +1090,7 @@
       updateAuthUI();
       updateModeUI();
       checkSystemHealth();
+      setInterval(checkSystemHealth, 30000); // модель может упасть посреди демо
       await initAuth();
       await loadCourses();
       await loadSyllabusWeeks();
@@ -2926,33 +2928,38 @@
       }
     }
 
+    const HEALTH_TONES = {
+      local:    { box: 'bg-emerald-50 border-emerald-300 text-emerald-900', dot: 'bg-emerald-500 animate-pulse', short: 'Локально' },
+      cloud:    { box: 'bg-slate-50 border-slate-300 text-slate-800',       dot: 'bg-slate-500',                short: 'Облако' },
+      fallback: { box: 'bg-amber-50 border-amber-300 text-amber-900',       dot: 'bg-amber-500',                short: 'Заготовки' },
+      unknown:  { box: 'bg-slate-50 border-slate-200 text-slate-700',       dot: 'bg-slate-400',                short: 'Модель ?' },
+    };
+
+    function renderHealthBadge(info) {
+      const ind = document.getElementById('system-health-indicator');
+      const dot = document.getElementById('health-dot');
+      const label = document.getElementById('health-label');
+      const shortLabel = document.getElementById('health-label-short');
+      if (!ind || !dot || !label) return;
+      const tone = HEALTH_TONES[info.tone] || HEALTH_TONES.unknown;
+      ind.className = `flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-sm border transition-colors duration-200 ${tone.box}`;
+      dot.className = `w-2 h-2 rounded-full shrink-0 ${tone.dot}`;
+      label.textContent = info.label;
+      if (shortLabel) shortLabel.textContent = tone.short;
+      ind.title = `${info.label}. ${info.title}`;
+    }
+
     async function checkSystemHealth() {
+      let info;
       try {
         const res = await fetch('/api/v1/system/health');
         if (!res.ok) throw new Error('Health HTTP ' + res.status);
-        const data = await res.json();
-        const ind = document.getElementById('system-health-indicator');
-        const dot = document.getElementById('health-dot');
-        const label = document.getElementById('health-label');
-        if (!ind || !dot || !label) return;
-
-        const isDegraded = data.status === 'DEGRADED' || (data.vector_store && data.vector_store.is_degraded) || data.llm_mode === 'mock';
-        if (!isDegraded) {
-          ind.className = 'hidden sm:flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono bg-emerald-50 border border-emerald-200 text-emerald-800';
-          dot.className = 'w-2 h-2 rounded-full bg-emerald-500 animate-pulse';
-          label.textContent = 'Live API';
-          label.className = 'text-emerald-800 font-semibold';
-          ind.title = 'Движок ИИ активен: Gemini Live API + HNSW ChromaDB';
-        } else {
-          ind.className = 'hidden sm:flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono bg-amber-50 border border-amber-200 text-amber-800';
-          dot.className = 'w-2 h-2 rounded-full bg-amber-500';
-          label.textContent = 'Детерминированный оффлайн';
-          label.className = 'text-amber-800 font-semibold';
-          ind.title = 'Резервный режим: детерминированные офлайн-ответы ядра Themis';
-        }
+        info = ThemisUI.describeLlmMode(await res.json());
       } catch (e) {
-        console.debug('Health check deferred:', e);
+        console.debug('Health check failed:', e);
+        info = ThemisUI.describeLlmMode(null);
       }
+      renderHealthBadge(info);
     }
 
     // Problem 2: Teacher decision connected to real POST /api/v1/audit/decision
